@@ -18,6 +18,22 @@ function Test-Py($exe, $pre) {
     catch { return $false }
 }
 $W = @('--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity')
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'  # sin esto Invoke-WebRequest descarga muy lento
+
+# winget viene con "App Installer" (Windows 10 1809+ y 11), pero en algunos PCs no está
+# registrado: se intenta registrar; si no hay forma, se descarga cada cosa directamente.
+function Get-Winget {
+    if (Get-Command winget -ErrorAction SilentlyContinue) { return $true }
+    try { Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop } catch { }
+    Refresh-Path
+    $env:Path += ';' + (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')
+    return [bool](Get-Command winget -ErrorAction SilentlyContinue)
+}
+function Get-File($url, $out) {
+    Write-Host "Descargando $url"
+    Invoke-WebRequest $url -OutFile $out -UseBasicParsing
+}
 $ok = $true
 try {
     Write-Host 'MONFI ANIME - instalador' -ForegroundColor Magenta
@@ -61,7 +77,14 @@ try {
     }
     if (-not $PyExe) {
         Write-Host 'Instalando Python 3.12...'
-        winget install -e --id Python.Python.3.12 --scope user @W
+        if (Get-Winget) {
+            winget install -e --id Python.Python.3.12 --scope user @W
+        } else {
+            Write-Host 'Este PC no tiene winget: lo descargo de python.org.'
+            $pyInst = Join-Path $env:TEMP 'python-3.12.10-amd64.exe'
+            Get-File 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' $pyInst
+            Start-Process $pyInst -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0' -Wait
+        }
         Refresh-Path
         $cand = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
         if (Test-Path $cand) { $PyExe = $cand }
@@ -79,12 +102,26 @@ try {
 
     Step '4/7 ffmpeg'
     Refresh-Path
-    if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { winget install -e --id Gyan.FFmpeg @W; Refresh-Path }
+    $ffDir = Join-Path $Target 'tools\ffmpeg'
     $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
-    if (-not $ff) {
-        $found = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages') -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $ff -and -not (Test-Path $ffDir)) {
+        if (Get-Winget) { winget install -e --id Gyan.FFmpeg @W; Refresh-Path }
+        $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
+        $inWinget = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages') -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $ff -and -not $inWinget) {
+            Write-Host 'Descargo ffmpeg (gyan.dev)...'
+            $zip = Join-Path $env:TEMP 'ffmpeg-release-essentials.zip'
+            Get-File 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' $zip
+            Expand-Archive $zip $ffDir -Force
+            Remove-Item $zip -ErrorAction SilentlyContinue
+        }
+    }
+    if ($ff) { $ffPath = $ff.Source }
+    else {
+        $found = @((Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'), $ffDir) | Where-Object { Test-Path $_ } |
+            ForEach-Object { Get-ChildItem $_ -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue } | Select-Object -First 1
         if ($found) { $ffPath = $found.FullName } else { throw 'No encuentro ffmpeg.' }
-    } else { $ffPath = $ff.Source }
+    }
     $fpPath = Join-Path (Split-Path $ffPath) 'ffprobe.exe'
     $text = Get-Content $envFile -Raw
     if ($text -notmatch '(?m)^FFMPEG_PATH=') {

@@ -332,11 +332,36 @@ async def _install_mpv() -> None:
         job.update(state="error", step=f"Error: {e}")
 
 
-async def _winget_mpv() -> str:
-    if not shutil.which("winget"):
-        raise RuntimeError("No se pudo descargar MPV y este PC no tiene winget")
+APP_INSTALLER = "https://apps.microsoft.com/detail/9NBLGGH4NNS1"
+
+
+async def _winget() -> str | None:
+    """Ruta de winget. Si "App Installer" está pero sin registrar (pasa en algunos Windows 10),
+    se registra; si no existe, None."""
+    if found := shutil.which("winget"):
+        return found
     p = await asyncio.create_subprocess_exec(
-        "winget", "install", "-e", "--id", "shinchiro.mpv", "--silent",
+        "powershell", "-NoProfile", "-Command",
+        "Add-AppxPackage -RegisterByFamilyName -MainPackage "
+        "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe",
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        creationflags=_NO_WINDOW,
+    )  # fmt: skip
+    await p.wait()
+    exe = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "winget.exe"
+    return str(exe) if exe.exists() else shutil.which("winget")
+
+
+async def _winget_mpv() -> str:
+    winget = await _winget()
+    if not winget:
+        raise RuntimeError(
+            "Este PC no tiene winget. Instala «App Installer» desde la Microsoft Store "
+            f"({APP_INSTALLER}) y vuelve a pulsar, o instala MPV tú y pon la ruta de "
+            "mpv.exe arriba."
+        )
+    p = await asyncio.create_subprocess_exec(
+        winget, "install", "-e", "--id", "shinchiro.mpv", "--silent",
         "--accept-package-agreements", "--accept-source-agreements",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         creationflags=_NO_WINDOW,
