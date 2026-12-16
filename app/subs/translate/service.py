@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 
 import httpx
@@ -134,6 +135,7 @@ class TranslationService:
         self.progress[key] = (0, len(uniq))
         if hasattr(t, "on_progress"):
             t.on_progress = lambda done, total: self.progress.__setitem__(key, (done, total))
+        t0 = time.monotonic()
         try:
             got = await t.translate(uniq, context)
         except (TranslateError, httpx.HTTPError) as e:
@@ -141,6 +143,7 @@ class TranslationService:
             return None
         finally:
             self.progress.pop(key, None)
+        log.info("Traducción %s: %s en %.0f s", key, t.name, time.monotonic() - t0)
         if len(got) != len(uniq):
             log.warning("Traducción %s: %d líneas de %d", out_dir.name, len(got), len(uniq))
             return None

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -344,8 +345,10 @@ class SubsManager:
             else:
                 return None
             tmp = path.with_name("tmp" + path.suffix)
+            t0 = time.monotonic()
             await asyncio.to_thread(tools.extract, job.url, index, tmp)
             shutil.move(tmp, path)
+            log.info("Subs %s: extraído en %.0f s", job.key, time.monotonic() - t0)
             return path
 
     async def _sync(self, job: Job) -> None:
