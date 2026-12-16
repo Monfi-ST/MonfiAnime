@@ -178,7 +178,7 @@ def _untranslatable(app_) -> set[str]:  # noqa: ANN001
     return getattr(subs, "signs_only", set())
 
 
-def stream_item(r, rel, it) -> dict:  # noqa: ANN001
+def stream_item(r, rel, it, checking: bool = False) -> dict:  # noqa: ANN001
     st = r.statuses.get(it.infohash)
     est = r.estimates.get(it.infohash)
     es = (
@@ -187,6 +187,8 @@ def stream_item(r, rel, it) -> dict:  # noqa: ANN001
         else {SubsEs.EXPLICIT: "title", SubsEs.MULTI: "multi"}.get(rel.subs_es, "")
     )  # fmt: skip
     status = st.value if st else ("likely_blocked" if est and est.likely_blocked else "unknown")
+    if checking and not st:
+        status = "checking"
     return {
         "infohash": it.infohash,
         "name": it.title,
@@ -435,10 +437,15 @@ async def api_streams(request: Request, kitsu_id: str, ep: int | None = None) ->
     ranked = r.ranked
     if prefs["audio_es"]:
         ranked = sorted(ranked, key=lambda x: not x[1].audio_es)
+    prober = request.app.state.prober
+    checking = prober.in_flight
     return JSONResponse(
         {
-            "streams": [stream_item(r, rel, it) for rel, it in ranked],
+            "streams": [stream_item(r, rel, it, it.infohash in checking) for rel, it in ranked],
             "auto": auto[0][1].infohash if auto else None,
+            # Real-Debrid no dice de antemano qué funciona: se va probando uno a uno (10 por
+            # minuto como mucho) y la app vuelve a pedir la lista mientras dure.
+            "probing": core.campaign_key(meta, ep) in prober.active,
         }
     )
 
@@ -534,8 +541,10 @@ async def api_play(request: Request) -> JSONResponse:
         return JSONResponse({"error": "falta kitsu_id"}, status_code=400)
     st = state(request.app)
     play_id = st.id + 1
-    request.app.state.play = st = PlayState(id=play_id, stage="searching", kitsu_id=kitsu_id,
-                                            ep=ep, text="Buscando en Nyaa y nekoBT…")  # fmt: skip
+    request.app.state.play = st = PlayState(
+        id=play_id, stage="searching", kitsu_id=kitsu_id, ep=ep,
+        text="Buscando en Nyaa, nekoBT y Torrentio…",
+    )  # fmt: skip
     try:
         result = await _play(
             request.app, st, kitsu_id, ep, body.get("infohash"), bool(body.get("from_start"))

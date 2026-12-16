@@ -36,7 +36,7 @@ from app.meta.kitsu import AnimeMeta
 from app.parsing.release import Release, SubsEs, is_other_entry, matches, parse_release
 from app.probe_store import ProbeStatus, ProbeStore
 from app.ranking import Pair, rank
-from app.sources import nekobt, nyaa
+from app.sources import nekobt, nyaa, torrentio
 from app.sources.nyaa import NyaaItem
 from app.subs import tools
 from app.subs.manager import Job, SubsManager
@@ -246,6 +246,7 @@ async def find_candidates(
     """`budget`: tope de espera para la paginación HTML de Nyaa (None = esperar todo)."""
     queries = nyaa.build_queries(list(meta.titles), ep, meta.season)
     neko_task = asyncio.ensure_future(nekobt.search(client, list(meta.titles), ep))
+    tio_task = asyncio.ensure_future(torrentio.search(client, meta.kitsu_id, ep))
     items, markers = await asyncio.gather(
         nyaa.search_many(client, queries, budget), kitsu.get_sibling_markers(client, meta)
     )
@@ -257,8 +258,14 @@ async def find_candidates(
     except TimeoutError:
         log.info("nekoBT tarda: sigo sin él esta vez")
         neko = []
-    # Lo que está en las dos: el de nekoBT, que trae los idiomas comprobados.
-    merged = {it.infohash: it for it in items}
+    try:
+        tio = await asyncio.wait_for(asyncio.shield(tio_task), wait)
+    except TimeoutError:
+        log.info("Torrentio tarda: sigo sin él esta vez")
+        tio = []
+    # Repetidos: Nyaa antes que Torrentio, y nekoBT antes que los dos (trae los idiomas).
+    merged = {it.infohash: it for it in tio}
+    merged.update({it.infohash: it for it in items})
     for it in neko:
         if it.infohash not in merged or it.audio or it.subs:
             merged[it.infohash] = it
@@ -268,18 +275,31 @@ async def find_candidates(
     other = 0
     for it in items:
         rel = parse_release(it.title, known)
-        if not matches(rel, ep, meta.season):
+        if not matches(rel, ep, meta.season) and not _vouched(it, rel, ep, meta.season):
             continue
         if is_other_entry(rel, markers):
             other += 1
             continue
         pairs.append((rel, it))
     log.info(
-        "%s %s ep=%s s=%s: %d queries, %d torrents (%d nekoBT), %d válidos (%d de otras)",
+        "%s %s ep=%s s=%s: %d queries, %d torrents (%d nekoBT, %d Torrentio), %d válidos"
+        " (%d de otras)",
         meta.kitsu_id, meta.titles[0] if meta.titles else "?", ep, meta.season,
-        len(queries), len(items), len(neko), len(pairs), other,
+        len(queries), len(items), len(neko), len(tio), len(pairs), other,
     )  # fmt: skip
     return pairs
+
+
+def _vouched(it, rel, ep: int | None, season: int | None) -> bool:  # noqa: ANN001
+    """Torrentio ya filtra por episodio: si nuestro parser no sabe leer el nombre (formatos
+    de trackers no-anime, "Título [HDTV 1080p]"…) se le cree; si lo lee y dice que es otro
+    episodio, otra temporada o un especial, no."""
+    if it.source != "torrentio" or rel.is_special or rel.is_junk:
+        return False
+    if ep is None:
+        return not rel.episodes
+    no_season_clash = not rel.seasons or season is None or season in rel.seasons
+    return not rel.episodes and no_season_clash
 
 
 async def _account_cached(rd: RealDebrid) -> set[str]:

@@ -144,5 +144,8 @@ MPV_CONFIG_DIR = Path(os.getenv("MPV_CONFIG_DIR", str(ROOT / "tools" / "mpv-conf
 ANIME_BUILD_ZIP = "https://codeload.github.com/Chinna95P/mpv-anime-build/zip/refs/tags/v1.9.5"
 NEKOBT = os.getenv("NEKOBT", "1").strip() not in ("0", "false", "no")  # 2ª fuente de torrents
 NEKOBT_WAIT = float(os.getenv("NEKOBT_WAIT", "4"))  # s como mucho al abrir un episodio
+# 3ª fuente: la API pública de Torrentio (muchos trackers; ver app/sources/torrentio.py).
+TORRENTIO = os.getenv("TORRENTIO", "1").strip() not in ("0", "false", "no")
+TORRENTIO_URL = os.getenv("TORRENTIO_URL", "https://torrentio.strem.fun").rstrip("/")
 MPV_PIPE = os.getenv("MPV_PIPE", r"\\.\pipe\monfianime-mpv")
 APP_HISTORY = Path(os.getenv("APP_HISTORY", str(DATA_DIR / "history.json")))

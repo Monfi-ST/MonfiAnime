@@ -305,7 +305,7 @@ async def rplay(request: Request) -> JSONResponse:
         return JSONResponse({"error": "falta kitsu_id"}, status_code=400)
     old = _rstate(request.app)
     old.skip.set()
-    rs = RemotePlay(id=old.id + 1, stage="searching", text="Buscando en Nyaa y nekoBT…",
+    rs = RemotePlay(id=old.id + 1, stage="searching", text="Buscando en Nyaa, nekoBT y Torrentio…",
                     kitsu_id=kitsu_id, ep=int(ep) if ep not in (None, "") else None)  # fmt: skip
     request.app.state.rplay = rs
     host = request.headers.get("host", f"127.0.0.1:{config.REMOTE_PORT}")

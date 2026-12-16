@@ -261,6 +261,15 @@ def test_setup_save_requires_token(monkeypatch) -> None:
         assert r.status_code == 403
 
 
+def test_setup_test_saved_key_without_one(monkeypatch) -> None:
+    # "Comprobar" con el campo vacío prueba la clave guardada; si no hay, lo dice.
+    monkeypatch.delenv("DEEPL_API_KEY", raising=False)
+    with _client(monkeypatch) as c:
+        h = {**HOST, "origin": "http://127.0.0.1:7000", "x-monfi-token": webapp.TOKEN}
+        r = c.post("/api/setup/test", json={"service": "deepl", "saved": True}, headers=h)
+        assert r.json() == {"ok": False, "error": "No hay ninguna guardada"}
+
+
 # --- descubrir (AniList) y seguir viendo ----------------------------------------------
 
 

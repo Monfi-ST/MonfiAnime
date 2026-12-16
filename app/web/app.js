@@ -434,7 +434,7 @@ function renderEpisodes() {
 
 /* ---------- panel del episodio: ver automático o elegir torrent ---------- */
 const ES = { verified: ["ES ✓", "es"], title: ["ES", "es"], multi: ["MULTI-SUBS", ""], no: ["SIN ES", ""], "": ["", ""] };
-const ST = { cached: "Listo al instante", unknown: "Sin comprobar", likely_blocked: "Probablemente bloqueado", not_cached: "No está en caché", unavailable: "No disponible", blocked: "Bloqueado por el debrid", dead: "Sin semillas" };
+const ST = { cached: "Listo al instante", unknown: "Sin comprobar", checking: "Comprobando…", likely_blocked: "Probablemente bloqueado", not_cached: "No está en caché", unavailable: "No disponible", blocked: "Bloqueado por el debrid", dead: "Sin semillas" };
 const OFF = ["blocked", "dead", "not_cached", "unavailable"];
 let drawerSeq = 0;
 function closeDrawer() { $("#drawer").hidden = true; $("#scrim").hidden = true; drawerSeq++; }
@@ -450,7 +450,7 @@ async function openEpisode(ep) {
     <div class="epstate ${st}"><b>${stTxt}</b><span class="marks"></span></div>
     <div class="actions" style="margin-top:14px" id="dActs"></div>
     <p class="hint">Automático elige el mejor torrent según tus opciones. Si prefieres otro, elígelo abajo.</p>
-    <h2 style="margin-top:22px">Torrents</h2><div class="list"><div class="empty"><div class="spin" style="margin:0 auto 10px"></div>Buscando en Nyaa y nekoBT y comprobando el debrid…</div></div>`;
+    <h2 style="margin-top:22px">Torrents</h2><div class="list"><div class="empty"><div class="spin" style="margin:0 auto 10px"></div>Buscando en Nyaa, nekoBT y Torrentio y comprobando el debrid…</div></div>`;
   d.hidden = false; $("#scrim").hidden = false; d.scrollTop = 0;
   $(".close", d).onclick = closeDrawer;
   const acts = $("#dActs", d);
@@ -470,31 +470,54 @@ async function openEpisode(ep) {
   if (st === "done") mk("Marcar como no visto", () => mark("unwatched", ep ?? 0));
   else mk("Marcar como visto", () => mark("watched", ep ?? 0));
   if (ep && ep > 1) mk(`Vistos del 1 al ${ep}`, () => mark("upto", ep));
-  const r = await api(`/api/streams?kitsu_id=${a.id}` + (ep ? `&ep=${ep}` : "")).catch(() => ({ error: "El servidor no responde" }));
+  const load = () => api(`/api/streams?kitsu_id=${a.id}` + (ep ? `&ep=${ep}` : "")).catch(() => ({ error: "El servidor no responde" }));
+  let r = await load();
   if (seq !== drawerSeq) return;
+  d.append(el('<div class="legend"></div>'));
+  renderTorrents(d, a, ep, r, st);
+  // Real-Debrid no dice de antemano qué funciona: mientras se comprueba, la lista se refresca sola.
+  while (r.probing) {
+    await sleep(5000);
+    if (seq !== drawerSeq) return;
+    r = await load();
+    if (seq !== drawerSeq) return;
+    renderTorrents(d, a, ep, r, st);
+  }
+}
+
+function renderTorrents(d, a, ep, r, st) {
   const list = $(".list", d);
   list.innerHTML = "";
-  let hidden = 0;
-  for (const s of r.streams || []) {
+  let hidden = 0, checking = 0;
+  const streams = r.streams || [];
+  if (r.probing) {
+    const left = streams.filter((s) => s.status === "unknown" || s.status === "checking").length;
+    list.append(el(`<div class="probing"><div class="spin"></div><div><b>Comprobando cuáles funcionan en tu debrid…</b>
+      <span>Real-Debrid no lo dice de antemano: se prueban de uno en uno (quedan ${left}). La lista se actualiza sola.</span></div></div>`));
+  }
+  for (const s of streams) {
     const off = OFF.includes(s.status);
     if (off && PREFS.show_unplayable === false) { hidden++; continue; }
+    if (s.status === "checking") checking++;
     const es = ES[s.es] || ES[""];
     const auto = s.infohash === r.auto;
+    const stTxt = (ST[s.status] || s.status) + (s.status === "cached" && s.provider === "tb" ? " · TorBox" : "");
     const it = el(`<div class="item ${auto ? "auto" : ""} ${off ? "off" : ""}">
-      <span class="dot ${s.status}" title="${esc(ST[s.status] || s.status)}${s.provider === "tb" ? " (TorBox)" : ""}"></span>
+      <span class="dot ${s.status}" title="${esc(stTxt)}"></span>
       <div><div class="iname">${esc(s.name)}</div><div class="imeta">
+        <span class="st ${s.status}">${esc(stTxt)}</span>
         ${s.res ? `<span class="chip ${s.res >= 2160 ? "k4" : "res"}">${s.res >= 2160 ? "4K" : s.res + "p"}</span>` : ""}${es[0] ? `<span class="chip ${es[1]}">${es[0]}</span>` : ""}${s.audio_es ? '<span class="chip es">AUDIO ES</span>' : ""}
-        <span>${esc(s.group)}</span>${s.source === "nekobt" ? '<span title="Encontrado en nekoBT">nekoBT</span>' : ""}<span>${size(s.size)}</span><span>▲ ${s.seeders}</span>${s.pack ? "<span>Pack</span>" : ""}
+        <span>${esc(s.group)}</span>${s.source === "nekobt" ? '<span title="Encontrado en nekoBT">nekoBT</span>' : s.source === "torrentio" ? '<span title="Encontrado con Torrentio">Torrentio</span>' : ""}<span>${size(s.size)}</span><span>▲ ${s.seeders}</span>${s.pack ? "<span>Pack</span>" : ""}
         ${auto ? '<span class="tag-auto">★ automático</span>' : ""}</div></div>
       <button class="btn ghost small" ${off ? "disabled" : ""}>Ver</button></div>`);
     $("button", it).onclick = () => { closeDrawer(); play(a.id, ep, s.infohash, st === "done"); };
     list.append(it);
   }
-  if (!list.childElementCount) list.append(el(`<div class="empty">${esc(r.error || "No hay torrents para este episodio.")}</div>`));
-  d.append(el(`<div class="legend">
+  if (!streams.length || list.childElementCount === (r.probing ? 1 : 0)) list.append(el(`<div class="empty">${esc(r.error || "No hay torrents para este episodio.")}</div>`));
+  $(".legend", d).innerHTML = `
     <span><i class="dot cached"></i>Listo al instante</span><span><i class="dot unknown"></i>Sin comprobar</span>
     <span><i class="dot not_cached"></i>No en caché</span><span><i class="dot blocked"></i>Bloqueado</span>
-    ${hidden ? `<span>${hidden} ocultos (Opciones)</span>` : ""}</div>`));
+    ${hidden ? `<span>${hidden} ocultos (Opciones)</span>` : ""}`;
 }
 
 /* ---------- reproducir ---------- */
@@ -513,7 +536,7 @@ const hideToast = (ms) => { clearTimeout(hideTimer); hideTimer = setTimeout(() =
 async function play(kitsuId, ep, infohash, fromStart = false) {
   if (REMOTE) return remotePlay(kitsuId, ep, infohash, fromStart);
   clearTimeout(hideTimer);
-  toast("Buscando el mejor torrent en Nyaa y nekoBT…");
+  toast("Buscando el mejor torrent en Nyaa, nekoBT y Torrentio…");
   clearInterval(polling);
   polling = setInterval(poll, 1200);
   const r = await api("/api/play", { kitsu_id: kitsuId, ep, infohash, from_start: fromStart });
@@ -707,8 +730,8 @@ async function setupView() {
     }
     nav(true, () => { const v = $("#mpvPath").value.trim(); if (v) pending.mpv_path = v; step = 2; setupView(); });
   } else if (step === 2) {
-    p.append(el(`<div><h3>Real-Debrid o TorBox</h3><p>Tu token de Real-Debrid está en <a href="https://real-debrid.com/apitoken" target="_blank">real-debrid.com/apitoken</a>. Déjalo vacío si ya está guardado (${s.keys.rd_token ? "✓ guardado" : "no guardado"}).</p></div>`));
-    p.append(keyField("rd_token", "Token de Real-Debrid", "rd"));
+    p.append(el(`<div><h3>Real-Debrid o TorBox</h3><p>Tu token de Real-Debrid está en <a href="https://real-debrid.com/apitoken" target="_blank">real-debrid.com/apitoken</a>. Si ya la tienes guardada sale con ✓ y puntitos: déjalo así o escribe otra para cambiarla.</p></div>`));
+    p.append(keyField("rd_token", "Token de Real-Debrid", "rd", s.keys.rd_token));
     p.append(keyField("torbox_key", "Clave de TorBox (opcional)", "torbox", s.keys.torbox_key));
     if (s.keys.update_token) p.append(el(`<div><h3 style="margin-top:18px">Actualizaciones (repo privado)</h3><p>Crea un código en <a href="https://github.com/settings/tokens/new?description=MonfiAnime&scopes=repo" target="_blank">github.com/settings/tokens/new</a>: deja marcado «repo», elige la caducidad y pulsa «Generate token». Se guarda solo en este PC. Si el repo es público, déjalo vacío.</p></div>`));
     if (s.keys.update_token) p.append(keyField("update_token", "Código de GitHub", "github", s.keys.update_token));
@@ -747,16 +770,22 @@ async function setupView() {
 let pending = {};
 function alertField(msg) { toast(msg, { spin: false, err: true }); hideToast(5000); }
 function keyField(name, label, service, saved, type = "password") {
-  const f = el(`<div class="field"><label>${label}<small>${saved ? "✓ ya guardada (déjalo vacío para mantenerla)" : ""}</small></label><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input type="${type}" autocomplete="off" value="${esc(pending[name] || "")}"></div></div>`);
+  // Guardada: se ve como "••••" con un ✓ verde; déjalo así para mantenerla o escribe otra para cambiarla.
+  const f = el(`<div class="field"><label>${label}${saved ? '<span class="saved">✓ Guardada</span>' : ""}</label>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input type="${type}" autocomplete="off"
+      placeholder="${saved ? (type === "password" ? "••••••••••••••••" : "(guardado)") : ""}"
+      value="${esc(pending[name] || "")}"></div></div>`);
   const inp = $("input", f);
+  if (saved) inp.classList.add("is-saved");
   inp.oninput = () => { if (inp.value.trim()) pending[name] = inp.value.trim(); else delete pending[name]; };
   if (service) {
     const b = el('<button class="btn ghost small"><span>Comprobar</span></button>');
     const msg = el('<span class="msg"></span>');
     b.onclick = async () => {
-      if (!inp.value.trim()) return;
+      const typed = inp.value.trim();
+      if (!typed && !saved) return;
       msg.textContent = "…"; msg.className = "msg";
-      const r = await api("/api/setup/test", { service, key: inp.value.trim() });
+      const r = await api("/api/setup/test", typed ? { service, key: typed } : { service, saved: true });
       msg.textContent = r.ok ? `✓ ${r.user || "OK"}${r.until ? " · premium hasta " + r.until : ""}` : `✗ ${r.error}`;
       msg.className = "msg " + (r.ok ? "ok" : "no");
     };
@@ -817,7 +846,7 @@ async function remotePlay(kitsuId, ep, infohash, fromStart) {
   rid = r.id;
   const title = current?.id === kitsuId ? current.title : "";
   showSheet(`<h3>${esc(title)}${ep ? ` <small>Episodio ${ep}</small>` : ""}</h3>
-    <div class="sstate"><div class="spin"></div><div><b id="sText">Buscando en Nyaa y nekoBT…</b><span id="sSub"></span>
+    <div class="sstate"><div class="spin"></div><div><b id="sText">Buscando en Nyaa, nekoBT y Torrentio…</b><span id="sSub"></span>
     <div class="bar" id="sBar" hidden><i></i></div></div></div>
     <div class="sacts"><button class="btn ghost" id="sNow" hidden>Ver ya sin subtítulos</button><button class="btn ghost" id="sCancel">Cancelar</button></div>`);
   $("#sCancel").onclick = () => { clearInterval(rpoll); api("/api/rplay/skip", {}); hideSheet(); };

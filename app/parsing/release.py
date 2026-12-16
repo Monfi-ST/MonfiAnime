@@ -62,6 +62,8 @@ _SPECIAL_SOLO = re.compile(
 )
 
 _SXXEYY = re.compile(r"\bS(\d{1,2})\s?E(\d{1,4})(?:v(\d))?\b", IC)
+# "S01E01-E12", "S01E01-12" (pack con rango; antes que _SXXEYY, que solo vería el E01)
+_SXXEYY_RANGE = re.compile(r"\bS(\d{1,2})\s?E(\d{1,4})\s?(?:-|~)\s?E?(\d{1,4})\b", IC)
 _ORDINAL_SEASON = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\s+Season\b", IC)
 _SEASON_RANGE = [
     re.compile(r"\bS(\d{1,2})\s*(?:-|~|>|to)\s*S(\d{1,2})\b", IC),
@@ -121,6 +123,11 @@ _MULTI = re.compile(r"\bmulti(?:ple)?[\s._-]?sub(?:s|titles?)?\b", IC)
 def _normalize(raw: str) -> str:
     s = _EXT.sub("", raw.strip()).replace("_", " ")
     s = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", s)  # puntos de nombres scene, no los de "2.0"
+    # Trackers en español: "[Cap.101]" = temporada 1, episodio 01 ("Cap.1203" = T12 E03).
+    s = re.sub(r"\bCap(?:[ií]tulo)?\s?(\d{1,2})(\d{2})\b", r"S\1E\2", s, flags=re.IGNORECASE)
+    # "1x01", "01x01-04" (temporada x episodio; no confunde "1920x1080": pide límite de palabra)
+    s = re.sub(r"\b(\d{1,2})x(\d{2,3})(?:-(\d{2,3}))?\b",
+               lambda m: f"S{m[1]}E{m[2]}" + (f"-E{m[3]}" if m[3] else ""), s)  # fmt: skip
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -196,6 +203,13 @@ def parse_release(raw: str, known_numbers: frozenset[int] = frozenset()) -> Rele
         return " " * (m.end() - m.start())
 
     roman = _ROMAN_SEASON.search(rest)  # antes de borrar SxxEyy (va justo detrás)
+    for m in _SXXEYY_RANGE.finditer(rest):
+        s, a, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if a < b:
+            seasons.add(s)
+            episodes.append((a, b))
+            is_special |= s == 0
+    rest = _SXXEYY_RANGE.sub(lambda m: take(m) if int(m[2]) < int(m[3]) else m[0], rest)
     for m in _SXXEYY.finditer(rest):
         s, e = int(m.group(1)), int(m.group(2))
         seasons.add(s)

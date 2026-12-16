@@ -30,3 +30,4 @@ def _no_real_ai(monkeypatch) -> None:
 def _no_nekobt(monkeypatch) -> None:
     """nekoBT apagado salvo en sus propios tests (que lo activan con un transporte falso)."""
     monkeypatch.setattr(config, "NEKOBT", False)
+    monkeypatch.setattr(config, "TORRENTIO", False)

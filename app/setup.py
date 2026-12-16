@@ -37,6 +37,9 @@ KEYS = {
     "update_token": "UPDATE_TOKEN",
 }
 
+SERVICE_KEYS = {"rd": "RD_TOKEN", "torbox": "TORBOX_API_KEY", "deepl": "DEEPL_API_KEY",
+                "github": "UPDATE_TOKEN"}  # fmt: skip
+
 # Tareas largas (descargas) con su progreso, para que la página las muestre.
 jobs: dict[str, dict] = {}
 
@@ -125,6 +128,10 @@ async def setup_test(request: Request) -> JSONResponse:
         return deny
     body = await request.json()
     service, key = body.get("service"), str(body.get("key", "")).strip()
+    if not key and body.get("saved"):  # comprobar la que ya está guardada (sin enseñarla)
+        key = os.getenv(SERVICE_KEYS.get(service, ""), "").strip()
+        if not key:
+            return JSONResponse({"ok": False, "error": "No hay ninguna guardada"})
     client: httpx.AsyncClient = request.app.state.http
     try:
         if service == "rd":
