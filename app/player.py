@@ -81,7 +81,9 @@ class Player:
     async def command(self, *args: object, read: bool = True) -> dict | None:
         return await asyncio.to_thread(self._request, list(args), read)
 
-    async def play(self, url: str, title: str, paused: bool = False) -> None:
+    async def play(
+        self, url: str, title: str, paused: bool = False, start: float | None = None
+    ) -> None:
         """Cierra el mpv anterior de MonfiAnime (si lo hay) y abre uno nuevo."""
         if not self.available:
             raise RuntimeError(f"No encuentro MPV en {self.path} (MPV_PATH en .env)")
@@ -100,6 +102,8 @@ class Player:
         ]
         if paused:  # se reanuda cuando están los subs (o con el espacio)
             args.append("--pause")
+        if start:  # donde lo dejaste
+            args.append(f"--start={start:.0f}")
         if (cfg := own_config_dir(Path(self.path))) is not None:
             args.append(f"--config-dir={cfg}")
         flags = getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -169,6 +173,15 @@ class Player:
                 return bool(res and res.get("error") == "success")
             await asyncio.sleep(1.5)
         return False
+
+    async def position(self) -> tuple[float, float] | None:
+        """(segundo actual, duración) del vídeo abierto, o None si no se sabe."""
+        pos = await self.command("get_property", "time-pos")
+        dur = await self.command("get_property", "duration")
+        try:
+            return float(pos["data"]), float(dur["data"])
+        except (TypeError, KeyError, ValueError):
+            return None
 
     async def is_paused(self) -> bool:
         r = await self.command("get_property", "pause")

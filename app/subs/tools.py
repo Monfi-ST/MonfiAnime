@@ -56,9 +56,9 @@ def probe_streams(url: str) -> list[dict]:
     return json.loads(p.stdout).get("streams", [])
 
 
-def pick_reference(streams: list[dict]) -> tuple[int, str] | None:
-    """(índice, extensión) de la mejor pista inglesa de texto."""
-    best = None
+def english_text_tracks(streams: list[dict]) -> list[tuple[int, str]]:
+    """Pistas inglesas de texto (índice, extensión), la más prometedora por el nombre primero."""
+    found = []
     for s in streams:
         ext = _TEXT_CODECS.get(s.get("codec_name", ""))
         if s.get("codec_type") != "subtitle" or ext is None:
@@ -66,9 +66,43 @@ def pick_reference(streams: list[dict]) -> tuple[int, str] | None:
         tags = s.get("tags") or {}
         forced = bool((s.get("disposition") or {}).get("forced"))
         score = track_score(tags.get("language"), tags.get("title"), forced)
-        if score is not None and (best is None or score > best[0]):
-            best = (score, s["index"], ext)
-    return (best[1], best[2]) if best else None
+        if score is not None:
+            found.append((-score, len(found), s["index"], ext))
+    return [(i, ext) for _, _, i, ext in sorted(found)]
+
+
+def pick_reference(streams: list[dict]) -> tuple[int, str] | None:
+    """(índice, extensión) de la mejor pista inglesa de texto según su nombre."""
+    tracks = english_text_tracks(streams)
+    return tracks[0] if tracks else None
+
+
+_ASS_SIGN = re.compile(r"\\(?:pos|move|org|i?clip)\(|\\(?:k|kf|ko|K)\d")  # carteles y karaoke
+_ASS_TAGS = re.compile(r"\{[^}]*\}")
+
+
+def dialogue_score(data: bytes) -> int:
+    """Líneas de diálogo distintas de un subtítulo. Sirve para descartar pistas inglesas que
+    solo traen carteles y canciones (con \\pos, \\move o karaoke) aunque no lo digan en el nombre
+    (caso real: [YURI] Chuunibyou BD, la 1ª inglesa era solo carteles)."""
+    text = decode_text(data)
+    seen: set[str] = set()
+    if "[Events]" in text or text.lstrip().startswith("[Script Info]"):
+        for line in text.splitlines():
+            if not line.startswith("Dialogue:"):
+                continue
+            body = line.split(",", 9)[-1]
+            if _ASS_SIGN.search(body):
+                continue
+            clean = _ASS_TAGS.sub("", body).replace("\\N", " ").strip()
+            if len(clean) >= 2:
+                seen.add(clean)
+    else:
+        for block in re.split(r"\r?\n\r?\n", text):
+            lines = block.strip().splitlines()
+            if len(lines) >= 3 and "-->" in lines[1]:
+                seen.add(" ".join(lines[2:]).strip())
+    return len(seen)
 
 
 def pick_spanish(streams: list[dict]) -> tuple[int, str | None] | None:
@@ -109,22 +143,16 @@ def pick_audio(streams: list[dict]) -> int | None:
 def extract(url: str, index: int, out: Path) -> None:
     """Copia una pista (subs o audio) a un fichero. Lee el vídeo entero (los subs van
     intercalados), así que tarda lo que la descarga."""
-    codec = ["-c", "copy"] if out.suffix in (".ass", ".mka") else ["-c:s", "srt"]
-    _run(
-        [
-            config.FFMPEG_PATH,
-            "-v",
-            "error",
-            "-y",
-            "-i",
-            url,
-            "-map",
-            f"0:{index}",
-            *codec,
-            str(out),
-        ],
-        timeout=config.SUBS_EXTRACT_TIMEOUT,
-    )
+    extract_many(url, [(index, out)])
+
+
+def extract_many(url: str, outs: list[tuple[int, Path]]) -> None:
+    """Varias pistas en una sola lectura del vídeo (lo caro es leerlo, no cuántas se copian)."""
+    args = [config.FFMPEG_PATH, "-v", "error", "-y", "-i", url]
+    for index, out in outs:
+        codec = ["-c", "copy"] if out.suffix in (".ass", ".mka") else ["-c:s", "srt"]
+        args += ["-map", f"0:{index}", *codec, str(out)]
+    _run(args, timeout=config.SUBS_EXTRACT_TIMEOUT)
 
 
 def decode_text(data: bytes) -> str:

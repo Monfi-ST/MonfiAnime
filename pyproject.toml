@@ -8,6 +8,7 @@ dependencies = [
     "httpx>=0.27",
     "pydantic>=2.7",
     "python-dotenv>=1.0",
+    "segno>=1.6",  # código QR para conectar el iPad
 ]
 
 [project.optional-dependencies]

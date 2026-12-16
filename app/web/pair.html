@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MonfiAnime</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MonfiAnime">
+<meta name="theme-color" content="#08060d">
+<link rel="apple-touch-icon" href="/app/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/app/favicon.svg" type="image/svg+xml">
+<style>
+  html{background:#08060d}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;color:#f4f0fa;font:17px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;padding:24px;box-sizing:border-box}
+  .box{max-width:460px;width:100%;background:#100c18;border:1px solid #3b2d52;border-left:3px solid #9d4dff;border-radius:14px;padding:28px}
+  h1{margin:0 0 6px;font-size:30px;letter-spacing:.02em}
+  h1 em{font-style:normal;color:#9d4dff}
+  p{color:#b9aecb;margin:8px 0 18px}
+  input{width:100%;box-sizing:border-box;height:64px;border-radius:12px;border:1px solid #3b2d52;background:#08060d;color:#fff;font:600 34px/1 ui-monospace,Consolas,monospace;letter-spacing:.35em;text-align:center;outline:0}
+  input:focus{border-color:#9d4dff}
+  button{margin-top:14px;width:100%;height:54px;border:0;border-radius:12px;background:#9d4dff;color:#fff;font:700 19px system-ui,sans-serif;letter-spacing:.04em}
+  .err{color:#ff5a74;font-weight:600;min-height:24px;margin-top:12px}
+  ol{color:#b9aecb;padding-left:20px;margin:18px 0 0;font-size:15px}
+  li{margin:6px 0}
+  b{color:#fff}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>MONFI<em>ANIME</em></h1>
+  <p>Escribe el código que sale en tu PC, en <b>Opciones → iPad y otros dispositivos</b>.</p>
+  <form id="f">
+    <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="000000" aria-label="Código de 6 cifras">
+    <button>Conectar</button>
+  </form>
+  <div class="err" id="err"></div>
+  <ol>
+    <li>Para tenerlo como una app: <b>Compartir</b> (□↑) → <b>Añadir a pantalla de inicio</b>, y ábrelo desde ese icono.</li>
+    <li>Si el icono te vuelve a pedir el código, ponlo otra vez (el del PC dura 10 minutos).</li>
+    <li>Para ver los episodios necesitas <b>VLC</b> (gratis, App Store).</li>
+  </ol>
+</div>
+<script>
+"use strict";
+const f = document.getElementById("f"), code = document.getElementById("code"), err = document.getElementById("err");
+async function pair(c) {
+  err.textContent = "";
+  const r = await fetch("/api/remote/pair", { method: "POST", headers: { "Content-Type": "application/json", "X-Monfi-Remote": "1" }, body: JSON.stringify({ code: c }) })
+    .then((x) => x.json()).catch(() => ({ error: "No llego a tu PC. ¿Está encendido y en la misma wifi?" }));
+  if (r.ok) { location.replace("/"); return; }
+  err.textContent = r.error || "No se pudo conectar";
+}
+f.onsubmit = (e) => { e.preventDefault(); if (code.value.trim().length === 6) pair(code.value.trim()); };
+code.oninput = () => { if (code.value.trim().length === 6) pair(code.value.trim()); };
+const q = new URLSearchParams(location.search).get("code");
+if (q) { code.value = q; pair(q); }
+</script>
+</body>
+</html>

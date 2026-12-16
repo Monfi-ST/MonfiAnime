@@ -23,7 +23,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
-from app import config, discover, notice, setup, updater, webapp
+from app import config, discover, notice, remote, setup, updater, webapp
 from app.ai import AIManager
 from app.cache import TTLCache
 from app.debrid.probe import Prober
@@ -141,6 +141,14 @@ async def always_cors(request: Request, call_next):  # noqa: ANN001, ANN201
     else:
         response.headers.setdefault("Access-Control-Allow-Origin", "*")
     return response
+
+
+@app.middleware("http")
+async def home_network_guard(request: Request, call_next):  # noqa: ANN001, ANN201
+    # Puerto de casa (iPad): solo la app y su API, con el dispositivo emparejado.
+    if remote.is_remote(request) and (deny := remote.guard(request)) is not None:
+        return deny
+    return await call_next(request)
 
 
 def _human_size(n: int) -> str:
@@ -902,6 +910,7 @@ app.include_router(webapp.router)
 app.include_router(setup.router)
 app.include_router(discover.router)
 app.include_router(updater.router)
+app.include_router(remote.router)
 
 
 @app.exception_handler(Exception)

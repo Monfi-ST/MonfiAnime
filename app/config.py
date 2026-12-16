@@ -10,6 +10,9 @@ RD_TOKEN = os.getenv("RD_TOKEN", "").strip()
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:7000").rstrip("/")
 HOST = "127.0.0.1"
 PORT = 7000
+# iPad / otros dispositivos de casa: segundo puerto en la red local (app/remote.py).
+REMOTE = os.getenv("REMOTE", "").strip().lower() in ("1", "true", "yes", "si", "sí")
+REMOTE_PORT = int(os.getenv("REMOTE_PORT", "7001"))
 USER_AGENT = "MonfiAnime/0.1 (personal use)"
 
 LOG_DIR = ROOT / "logs"

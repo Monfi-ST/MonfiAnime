@@ -94,6 +94,9 @@ def test_play_order_prefers_es_1080_then_1080_then_es() -> None:
     # c (ES 1080, sin sondear) > b (1080 ⚡, se traduce) > a (ES 720 ⚡); nunca d ni e.
     assert got == ["c", "b", "a"]
     assert [known for *_, known in order] == [False, True, True]
+    # Si b solo trae subs ingleses de carteles (la IA no puede), baja detrás de a.
+    order = webapp.play_order(R(list(p.values()), st, est), untranslatable={"b" * 40})
+    assert [it.infohash[0] for _, it, _ in order] == ["c", "a", "b"]
 
 
 # --- IA local ----------------------------------------------------------------------
@@ -371,7 +374,7 @@ async def test_prefetch_next_prepares_same_release(monkeypatch) -> None:
         return (parse_release(title), NyaaItem(title, h * 40, 1, 10, 0, "1_2", "", False), True)
 
     order = [pair("[A] Show - 03 [1080p]", "a"), pair("[B] Show - 03 [1080p]", "b")]
-    monkeypatch.setattr(webapp, "play_order", lambda r, prefs: order)
+    monkeypatch.setattr(webapp, "play_order", lambda r, prefs, *a: order)
 
     async def ranked(app_, meta, ep):  # noqa: ANN001, ARG001
         return None

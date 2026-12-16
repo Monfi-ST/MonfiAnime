@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import logging
 import os
@@ -70,10 +71,34 @@ def main() -> int:
         "MonfiAnime escuchando en http://%s:%d (PID %d)", config.HOST, config.PORT, os.getpid()
     )
     try:
-        uvicorn.run("app.main:app", host=config.HOST, port=config.PORT, log_config=None)
+        asyncio.run(_serve())
     finally:
         pid_file.unlink(missing_ok=True)
     return 0
+
+
+async def _serve() -> None:
+    """El servidor de siempre (127.0.0.1:7000) y, con REMOTE=1, el de la red de casa para el
+    iPad (misma app, sin repetir el arranque; app/remote.py decide qué se puede pedir)."""
+    main = uvicorn.Server(
+        uvicorn.Config("app.main:app", host=config.HOST, port=config.PORT, log_config=None)
+    )
+    extra: list[uvicorn.Server] = []
+    if config.REMOTE:
+        if port_is_free("0.0.0.0", config.REMOTE_PORT):
+            cfg = uvicorn.Config("app.main:app", host="0.0.0.0", port=config.REMOTE_PORT,
+                                 log_config=None, lifespan="off")  # fmt: skip
+            extra.append(uvicorn.Server(cfg))
+            log.info("Acceso desde casa (iPad) en el puerto %d", config.REMOTE_PORT)
+        else:
+            log.error("Puerto %d ocupado: el iPad no podrá conectar", config.REMOTE_PORT)
+    tasks = [asyncio.create_task(s.serve()) for s in extra]
+    try:
+        await main.serve()
+    finally:
+        for s in extra:
+            s.should_exit = True
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 if __name__ == "__main__":

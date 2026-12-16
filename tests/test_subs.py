@@ -372,3 +372,73 @@ def test_real_alass_fixes_offset(tmp_path) -> None:
     summary = tools.alass(tmp_path / "ref.ass", tmp_path / "es.srt", tmp_path / "out.srt")
     assert "shifted block" in summary
     assert "00:00:05,000 -->" in (tmp_path / "out.srt").read_text("utf-8")
+
+
+SIGNS_ASS = """[Script Info]
+[Events]
+Dialogue: 0,0:00:01.00,0:00:02.00,TS,,0,0,0,,{\\pos(10,20)}Ginkgo
+Dialogue: 0,0:00:01.00,0:00:02.00,ed kara,,0,0,0,,{\\k20}ka{\\k30}ra
+"""
+FULL_ASS = """[Script Info]
+[Events]
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello there.
+Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\i1}How are you?{\\i0}
+Dialogue: 0,0:00:05.00,0:00:06.00,TS,,0,0,0,,{\\pos(10,20)}Sign
+""" + "".join(f"Dialogue: 0,0:01:00.00,0:01:01.00,Default,,0,0,0,,Line {n}\n" for n in range(100))
+
+
+def test_dialogue_score_ignores_signs_and_karaoke() -> None:
+    assert tools.dialogue_score(SIGNS_ASS.encode()) == 0
+    assert tools.dialogue_score(FULL_ASS.encode()) == 102
+    assert tools.dialogue_score(ES_SRT.encode()) >= 1
+
+
+async def test_manager_picks_english_track_with_dialogue(tmp_path, monkeypatch) -> None:
+    # Caso real [YURI] Chuunibyou BD: dos pistas inglesas sin "Signs" en el nombre; la 1ª
+    # solo trae carteles y karaoke. Se sacan las dos en una lectura y gana la de diálogo.
+    streams = [
+        {"index": 3, "codec_type": "subtitle", "codec_name": "ass", "tags": {"language": "eng"}},
+        {"index": 4, "codec_type": "subtitle", "codec_name": "ass", "tags": {"language": "eng"}},
+    ]
+    calls = []
+
+    def extract_many(url, outs):
+        calls.append([i for i, _ in outs])
+        for i, out in outs:
+            out.write_text(SIGNS_ASS if i == 3 else FULL_ASS, "utf-8")
+
+    monkeypatch.setattr(tools, "probe_streams", lambda url: streams)
+    monkeypatch.setattr(tools, "extract_many", extract_many)
+    fake = FakeAPIs(tosho={})
+    async with _client(fake) as c:
+        subs = SubsManager(c, _os(fake, c), tmp_path)
+        job = subs.prepare("kitsu:1:9", META, JUDAS, 9, 1, URL_S2E11)
+        ref = await subs._reference(job, audio=False)
+    assert calls == [[3, 4]] and ref.read_text("utf-8") == FULL_ASS
+    assert sorted(p.name for p in job.dir.iterdir()) == ["ref.ass"]
+
+
+async def test_manager_marks_signs_only_release(tmp_path, monkeypatch) -> None:
+    # Caso real [YURI] Chuunibyou BD (pack): sus 3 pistas inglesas son de carteles y canciones.
+    streams = [
+        {"index": i, "codec_type": "subtitle", "codec_name": "ass", "tags": {"language": "eng"}}
+        for i in (3, 5, 7)
+    ]
+    calls = []
+
+    def extract_many(url, outs):
+        calls.append(len(outs))
+        for _, out in outs:
+            out.write_text(SIGNS_ASS, "utf-8")
+
+    monkeypatch.setattr(tools, "probe_streams", lambda url: streams)
+    monkeypatch.setattr(tools, "extract_many", extract_many)
+    fake = FakeAPIs(tosho={})
+    async with _client(fake) as c:
+        subs = SubsManager(c, _os(fake, c), tmp_path)
+        job = subs.prepare("kitsu:1:6", META, JUDAS, 6, 1, URL_S2E11)
+        assert await subs._reference(job, audio=False) is None
+        assert job.infohash in subs.signs_only
+        assert await subs._reference(job, audio=False) is None  # no se vuelve a descargar
+        assert calls == [3]
+        assert job.infohash in SubsManager(c, _os(fake, c), tmp_path).signs_only  # en disco

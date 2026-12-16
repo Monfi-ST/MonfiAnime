@@ -10,6 +10,7 @@ y se ofrece esa pista. Todo queda en `data/subs/<infohash>_<s>_<ep>/`.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
 import time
@@ -28,6 +29,10 @@ from app.subs.translate.service import TranslationService
 from app.subs.translate.subtext import SubText
 
 log = logging.getLogger(__name__)
+REF_CANDIDATES = 4  # pistas inglesas que se comparan como referencia
+# Menos líneas de diálogo que esto = la pista inglesa solo trae carteles y canciones (un
+# episodio normal tiene 220-350; las de carteles de [YURI] Chuunibyou BD, 10-47).
+MIN_DIALOGUE = 80
 
 MAX_DOWNLOAD_TRIES = 3  # candidatos que se prueban si falla la descarga del mejor
 
@@ -118,6 +123,12 @@ class SubsManager:
         self.by_video: dict[str, str] = {}  # id de Stremio (kitsu:X:ep) → clave del trabajo
         self._heavy = asyncio.Semaphore(1)  # una extracción desde RD a la vez
         self._dl_locks: dict[str, asyncio.Lock] = {}
+        # Vídeos cuyas pistas inglesas solo traen carteles: no se pueden traducir.
+        self._signs_path = self.base_dir / "signs_only.json"
+        try:
+            self.signs_only: set[str] = set(json.loads(self._signs_path.read_text("utf-8")))
+        except (OSError, ValueError):
+            self.signs_only = set()
 
     @property
     def enabled(self) -> bool:
@@ -335,11 +346,11 @@ class SubsManager:
             log.info("Subs %s: AnimeTosho no disponible: %s", job.key, e)
         async with self._heavy:
             streams = job.streams or await asyncio.to_thread(tools.probe_streams, job.url)
-            if (pick := tools.pick_reference(streams)) is not None:
-                index, ext = pick
-                path = job.dir / f"ref{ext}"
-                log.info("Subs %s: extrayendo pista inglesa %d con ffmpeg", job.key, index)
-            elif audio and (index := tools.pick_audio(streams)) is not None:
+            english = tools.english_text_tracks(streams)[:REF_CANDIDATES]
+            if english and job.infohash not in self.signs_only:
+                if (ref := await self._english_reference(job, english)) is not None:
+                    return ref
+            if audio and (index := tools.pick_audio(streams)) is not None:
                 path = job.dir / "ref.mka"
                 log.info("Subs %s: sin pista inglesa; extrayendo audio %d", job.key, index)
             else:
@@ -350,6 +361,39 @@ class SubsManager:
             shutil.move(tmp, path)
             log.info("Subs %s: extraído en %.0f s", job.key, time.monotonic() - t0)
             return path
+
+    async def _english_reference(self, job: Job, tracks: list[tuple[int, str]]) -> Path | None:
+        """Saca todas las pistas inglesas de una vez y se queda con la que tiene diálogo (hay
+        releases cuya primera pista inglesa solo trae carteles y canciones)."""
+        outs = [(i, job.dir / f"tmp.ref{n}{ext}") for n, (i, ext) in enumerate(tracks)]
+        log.info("Subs %s: extrayendo pistas inglesas %s con ffmpeg", job.key,
+                 ", ".join(str(i) for i, _ in tracks))  # fmt: skip
+        t0 = time.monotonic()
+        try:
+            await asyncio.to_thread(tools.extract_many, job.url, outs)
+            scored = [(tools.dialogue_score(p.read_bytes()), -n, p)
+                      for n, (_, p) in enumerate(outs) if p.exists()]  # fmt: skip
+            if not scored:
+                raise tools.ToolError("ffmpeg no sacó ninguna pista")
+            score, neg, best = max(scored)
+            if score < MIN_DIALOGUE:
+                log.warning("Subs %s: las pistas inglesas solo traen carteles y canciones (%s "
+                            "líneas de diálogo); no se puede traducir", job.key,
+                            [s for s, _, _ in scored])  # fmt: skip
+                self.signs_only.add(job.infohash)
+                self._signs_path.parent.mkdir(parents=True, exist_ok=True)
+                self._signs_path.write_text(json.dumps(sorted(self.signs_only)), "utf-8")
+                return None
+            path = job.dir / ("ref" + best.suffix)
+            shutil.move(best, path)
+        finally:
+            for _, p in outs:
+                p.unlink(missing_ok=True)
+        others = {tracks[-n][0]: s for s, n, _ in scored if n != neg}
+        log.info("Subs %s: extraído en %.0f s; pista %d con %d líneas de diálogo%s", job.key,
+                 time.monotonic() - t0, tracks[-neg][0], score,
+                 f" (otras: {others})" if others else "")  # fmt: skip
+        return path
 
     async def _sync(self, job: Job) -> None:
         c = job.best

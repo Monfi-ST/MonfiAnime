@@ -29,6 +29,7 @@ from app.parsing.release import SubsEs
 from app.player import Player
 from app.probe_store import ProbeStatus
 from app.settings import DEFAULTS, Settings, translator_order
+from app.watch import History, resume_at, summary
 
 log = logging.getLogger("monfianime.app")
 
@@ -56,7 +57,8 @@ def _load_token(path: Path = config.DATA_DIR / "app.token") -> str:
 TOKEN = _load_token()
 WEB = Path(__file__).parent / "web"
 STATIC = {"app.css": "text/css", "app.js": "text/javascript", "logo.svg": "image/svg+xml",
-          "favicon.svg": "image/svg+xml"}  # fmt: skip
+          "favicon.svg": "image/svg+xml", "icon-180.png": "image/png",
+          "icon-512.png": "image/png", "pair.html": "text/html"}  # fmt: skip
 KITSU = "https://kitsu.io/api/edge"
 MAX_UNKNOWN_TRIES = 4  # torrents sin sondear que se prueban antes de rendirse
 
@@ -70,6 +72,8 @@ def is_app_path(path: str) -> bool:
 
 def check_request(request: Request, need_token: bool) -> str | None:
     """Motivo del rechazo, o None si la petición viene de la propia app."""
+    if getattr(request.state, "remote", False):
+        return None  # puerto de casa: ya lo comprobó remote.guard (dispositivo emparejado)
     if request.headers.get("host", "") not in _ALLOWED_HOSTS:
         return "host"
     origin = request.headers.get("origin")
@@ -102,38 +106,6 @@ class PlayState:
     started: float = field(default_factory=time.time)
 
 
-class History:
-    """Último episodio visto de cada anime (para "Seguir viendo")."""
-
-    def __init__(self, path: Path = config.APP_HISTORY) -> None:
-        self.path = Path(path)
-
-    def load(self) -> dict:
-        try:
-            return json.loads(self.path.read_text("utf-8"))
-        except (OSError, ValueError):
-            return {}
-
-    def save(self, kitsu_id: str, entry: dict) -> None:
-        data = self.load()
-        data[kitsu_id] = {**data.get(kitsu_id, {}), **entry, "ts": time.time()}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-        tmp.replace(self.path)
-
-    def remove(self, kitsu_id: str) -> None:
-        data = self.load()
-        if data.pop(kitsu_id, None) is not None:
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-            tmp.replace(self.path)
-
-    def recent(self, n: int = 30) -> list[dict]:
-        items = sorted(self.load().values(), key=lambda e: -e.get("ts", 0))
-        return items[:n]
-
-
 def settings(app_) -> Settings:  # noqa: ANN001
     if not hasattr(app_.state, "settings"):
         app_.state.settings = Settings()
@@ -162,7 +134,9 @@ def state(app_) -> PlayState:  # noqa: ANN001
 # --- elección automática ---------------------------------------------------------------
 
 
-def play_order(r, prefs: dict | None = None) -> list[tuple]:  # noqa: ANN001
+def play_order(
+    r, prefs: dict | None = None, untranslatable: set | frozenset = frozenset()
+) -> list[tuple]:  # noqa: ANN001, E501
     """Qué probar, en orden, según las preferencias. Por defecto (priority=es): subs ES en
     buena calidad (min_res..max_res, 4K incluido) > buena calidad (se traduce) > subs ES >
     el resto; con priority=quality, la mayor resolución primero y el español después. Dentro
@@ -185,9 +159,9 @@ def play_order(r, prefs: dict | None = None) -> list[tuple]:  # noqa: ANN001
         if p["max_size_gb"] and not rel.is_pack and it.size > p["max_size_gb"] * 1024**3:
             continue
         es = rel.subs_es >= SubsEs.EXPLICIT and it.infohash not in r.no_es
-        hi = res >= p["min_res"]
+        hi = res >= p["min_res"] and (es or it.infohash not in untranslatable)
         if p["priority"] == "quality":
-            key = (0, -res, not es)
+            key = (int(not es and it.infohash in untranslatable), -res, not es)
         else:
             key = (0 if es and hi else 1 if hi else 2 if es else 3, -res, False)
         if p["audio_es"]:  # doblaje antes que nada; dentro, el orden de siempre
@@ -195,6 +169,13 @@ def play_order(r, prefs: dict | None = None) -> list[tuple]:  # noqa: ANN001
         out.append((key, st != ProbeStatus.CACHED, i, rel, it))
     out.sort(key=lambda x: (x[0], x[1], x[2]))
     return [(rel, it, not unknown) for _, unknown, _, rel, it in out]
+
+
+def _untranslatable(app_) -> set[str]:  # noqa: ANN001
+    """Vídeos sin subs ES cuyas pistas inglesas solo traen carteles: la IA no puede con ellos,
+    así que bajan como si no tuvieran buena calidad."""
+    subs = getattr(app_.state, "subs", None)
+    return getattr(subs, "signs_only", set())
 
 
 def stream_item(r, rel, it) -> dict:  # noqa: ANN001
@@ -229,8 +210,29 @@ def stream_item(r, rel, it) -> dict:  # noqa: ANN001
 async def index(request: Request) -> HTMLResponse:
     if (why := check_request(request, need_token=False)) is not None:
         return HTMLResponse(f"No permitido ({why})", status_code=403)
-    html = (WEB / "index.html").read_text("utf-8").replace("__MONFI_TOKEN__", TOKEN)
+    from app import remote
+
+    if getattr(request.state, "remote", False):
+        if not remote.paired(request):
+            html = (WEB / "pair.html").read_text("utf-8")
+            return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+        html = (WEB / "index.html").read_text("utf-8").replace("__MONFI_TOKEN__", "")
+        html = html.replace('content="__MONFI_REMOTE__"', 'content="1"')
+    else:
+        html = (WEB / "index.html").read_text("utf-8").replace("__MONFI_TOKEN__", TOKEN)
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/manifest.webmanifest")
+async def webmanifest() -> JSONResponse:
+    """Para "Añadir a pantalla de inicio": se abre a pantalla completa, como una app."""
+    return JSONResponse(
+        {"name": "MonfiAnime", "short_name": "MonfiAnime", "start_url": "/",
+         "display": "standalone", "background_color": "#08060d", "theme_color": "#08060d",
+         "icons": [{"src": "/app/icon-180.png", "sizes": "180x180", "type": "image/png"},
+                   {"src": "/app/icon-512.png", "sizes": "512x512", "type": "image/png"}]},
+        media_type="application/manifest+json",
+    )  # fmt: skip
 
 
 @router.get("/app/{name}", response_model=None)
@@ -267,15 +269,50 @@ def _card(e: dict) -> dict:
     }
 
 
+# Filtros de búsqueda (valores que acepta Kitsu; medidos en vivo).
+SEARCH_TYPES = {"TV", "movie", "OVA", "ONA", "special"}
+SEARCH_STATUS = {"current", "finished", "upcoming"}
+SEARCH_GENRES = {"action", "adventure", "comedy", "drama", "fantasy", "romance", "science-fiction",
+                 "slice-of-life", "sports", "mystery", "horror", "psychological", "isekai",
+                 "mecha", "music", "supernatural", "thriller"}  # fmt: skip
+SEARCH_SORT = {"popular": "popularityRank", "rating": "-averageRating", "new": "-startDate"}
+
+
+def search_params(q: str, type: str, status: str, year: str, genre: str, sort: str) -> dict:  # noqa: A002
+    """Parámetros de Kitsu; lo que no sea un valor conocido se ignora."""
+    p: dict = {"page[limit]": 20}  # máximo de Kitsu (con 40 da 400)
+    if q:
+        p["filter[text]"] = q
+    if type in SEARCH_TYPES:
+        p["filter[subtype]"] = type
+    if status in SEARCH_STATUS:
+        p["filter[status]"] = status
+    if year.isdigit() and 1960 <= int(year) <= 2100:
+        p["filter[seasonYear]"] = year
+    if genre in SEARCH_GENRES:
+        p["filter[categories]"] = genre
+    if sort in SEARCH_SORT:
+        p["sort"] = SEARCH_SORT[sort]
+    elif not q:
+        p["sort"] = "popularityRank"  # sin texto: lo más popular con esos filtros
+    return p
+
+
 @router.get("/api/search")
-async def api_search(request: Request, q: str = "") -> dict:
+async def api_search(
+    request: Request,
+    q: str = "",
+    type: str = "",  # noqa: A002
+    status: str = "",
+    year: str = "",
+    genre: str = "",
+    sort: str = "",
+) -> dict:
     client: httpx.AsyncClient = request.app.state.http
-    q = q.strip()
+    params = search_params(q.strip(), type, status, year.strip(), genre, sort)
     try:
-        if q:
-            r = await client.get(
-                f"{KITSU}/anime", params={"filter[text]": q, "page[limit]": 20}, timeout=10
-            )
+        if len(params) > 1 or params.get("sort"):
+            r = await client.get(f"{KITSU}/anime", params=params, timeout=10)
         else:
             r = await client.get(f"{KITSU}/trending/anime", params={"limit": 20}, timeout=10)
         r.raise_for_status()
@@ -320,8 +357,66 @@ async def api_anime(kitsu_id: str, request: Request) -> JSONResponse:
         aired = await _aired_episodes(client, kitsu_id)
         total = aired or total
     state(request.app)
-    seen = request.app.state.history.load().get(kitsu_id, {})
-    return JSONResponse({**card, "episodes": total, "last_ep": seen.get("ep")})
+    entry = request.app.state.history.entry(kitsu_id)
+    prog = summary(entry, total)
+    return JSONResponse({**card, "episodes": total, "last_ep": entry.get("ep"), "progress": prog})
+
+
+_relations: dict[str, tuple[float, list]] = {}
+REL_ROLES = {"prequel": "Temporada anterior", "sequel": "Siguiente temporada",
+             "parent_story": "Historia principal", "side_story": "Historia paralela",
+             "spinoff": "Spin-off", "alternative_setting": "Versión alternativa",
+             "alternative_version": "Versión alternativa", "full_story": "Historia completa",
+             "summary": "Resumen", "other": "Relacionado"}  # fmt: skip
+
+
+@router.get("/api/relations/{kitsu_id}")
+async def api_relations(kitsu_id: str, request: Request) -> dict:
+    """Otras temporadas y entradas de la franquicia (cada una es una ficha aparte)."""
+    if not kitsu_id.isdigit():
+        return {"items": []}
+    hit = _relations.get(kitsu_id)
+    if hit and hit[0] > time.time() - 86400:
+        return {"items": hit[1]}
+    client: httpx.AsyncClient = request.app.state.http
+    try:
+        r = await client.get(
+            f"{KITSU}/anime/{kitsu_id}/media-relationships",
+            params={
+                "include": "destination",
+                "page[limit]": 20,
+                "fields[mediaRelationships]": "role,destination",
+                "fields[anime]": "canonicalTitle,subtype,startDate,posterImage",
+            },  # fmt: skip
+            timeout=10,
+        )
+        r.raise_for_status()
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        log.info("Relaciones de %s: %s", kitsu_id, e)
+        return {"items": []}
+    items = relations_from(data)
+    _relations[kitsu_id] = (time.time(), items)
+    return {"items": items}
+
+
+def relations_from(data: dict) -> list[dict]:
+    anime = {x["id"]: x.get("attributes") or {} for x in data.get("included", [])
+             if x.get("type") == "anime"}  # fmt: skip
+    order = list(REL_ROLES)
+    out = []
+    for rel in data.get("data", []):
+        dest = ((rel.get("relationships") or {}).get("destination") or {}).get("data") or {}
+        role = (rel.get("attributes") or {}).get("role") or "other"
+        if dest.get("type") != "anime" or dest.get("id") not in anime:
+            continue
+        a = anime[dest["id"]]
+        out.append({"id": dest["id"], "title": a.get("canonicalTitle") or "",
+                    "poster": _poster(a), "year": (a.get("startDate") or "")[:4],
+                    "subtype": a.get("subtype") or "", "role": role,
+                    "label": REL_ROLES.get(role, "Relacionado")})  # fmt: skip
+    out.sort(key=lambda x: (order.index(x["role"]) if x["role"] in order else 99, x["year"]))
+    return out
 
 
 @router.get("/api/streams")
@@ -336,7 +431,7 @@ async def api_streams(request: Request, kitsu_id: str, ep: int | None = None) ->
         ep = None
     r = await core.ranked_for(request.app, meta, ep)
     prefs = settings(request.app).data
-    auto = play_order(r, prefs)
+    auto = play_order(r, prefs, _untranslatable(request.app))
     ranked = r.ranked
     if prefs["audio_es"]:
         ranked = sorted(ranked, key=lambda x: not x[1].audio_es)
@@ -380,6 +475,33 @@ async def api_history_remove(request: Request) -> JSONResponse:
     return JSONResponse({"items": request.app.state.history.recent()})
 
 
+@router.get("/api/progress")
+async def api_progress_get(request: Request, kitsu_id: str, total: str = "") -> dict:
+    state(request.app)
+    tot = int(total) if total.isdigit() else None
+    return {"progress": summary(request.app.state.history.entry(kitsu_id), tot)}
+
+
+@router.post("/api/progress")
+async def api_progress(request: Request) -> JSONResponse:
+    """Marcar a mano: visto / no visto / "voy por el N" / reiniciar."""
+    if (why := check_request(request, need_token=True)) is not None:
+        return _deny(why)
+    body = await _json(request)
+    kitsu_id = str(body.get("kitsu_id", ""))
+    ep = body.get("ep")
+    ep = int(ep) if ep not in (None, "") else None
+    if not kitsu_id.isdigit():
+        return JSONResponse({"error": "falta kitsu_id"}, status_code=400)
+    info = {k: body.get(k) for k in ("title", "poster", "total")}
+    state(request.app)
+    try:
+        e = request.app.state.history.mark(kitsu_id, str(body.get("action", "")), ep, info)
+    except ValueError:
+        return JSONResponse({"error": "acción desconocida"}, status_code=400)
+    return JSONResponse({"progress": summary(e, info.get("total"))})
+
+
 @router.get("/api/status")
 async def api_status(request: Request) -> dict:
     st = state(request.app)
@@ -415,7 +537,9 @@ async def api_play(request: Request) -> JSONResponse:
     request.app.state.play = st = PlayState(id=play_id, stage="searching", kitsu_id=kitsu_id,
                                             ep=ep, text="Buscando en Nyaa y nekoBT…")  # fmt: skip
     try:
-        result = await _play(request.app, st, kitsu_id, ep, body.get("infohash"))
+        result = await _play(
+            request.app, st, kitsu_id, ep, body.get("infohash"), bool(body.get("from_start"))
+        )
     except Exception as e:
         log.exception("Reproducir falló")
         result = {"ok": False, "error": str(e)}
@@ -425,12 +549,25 @@ async def api_play(request: Request) -> JSONResponse:
     return JSONResponse(result)
 
 
-async def _play(app_, st: PlayState, kitsu_id: str, ep: int | None, chosen) -> dict:  # noqa: ANN001
+class PlayError(Exception):
+    """No se puede reproducir (el mensaje va tal cual a la app)."""
+
+
+@dataclass
+class Picked:
+    meta: object
+    title: str
+    ep: int | None
+    it: object
+    url: object  # enlace directo (str o Resolved)
+    job: object | None
+
+
+async def pick_and_resolve(app_, st, kitsu_id: str, ep: int | None, chosen) -> Picked:  # noqa: ANN001
+    """Elige el torrent (el pedido o el mejor según las opciones), consigue el enlace directo
+    del debrid y pone en marcha los subtítulos. Común al PC (MPV) y al iPad (VLC)."""
     from app import main as core
 
-    player: Player = app_.state.player
-    if not player.available:
-        return {"ok": False, "error": f"No encuentro tu MPV en {player.path}"}
     meta = await kitsu.get_meta(app_.state.http, kitsu_id)
     if meta.is_movie:
         ep = None
@@ -440,12 +577,12 @@ async def _play(app_, st: PlayState, kitsu_id: str, ep: int | None, chosen) -> d
     if chosen:
         order = [(rel, it, True) for rel, it in r.ranked if it.infohash == chosen.lower()]
     else:
-        order = play_order(r, settings(app_).data)
+        order = play_order(r, settings(app_).data, _untranslatable(app_))
         # Si mientras veías el anterior se prepararon los subs de este con un torrent, ese primero.
         ready = _prefetched.get((kitsu_id, ep))
         order.sort(key=lambda x: x[1].infohash != ready)
     if not order:
-        return {"ok": False, "error": "No hay ningún torrent que se pueda reproducir ahora"}
+        raise PlayError("No hay ningún torrent que se pueda reproducir ahora")
 
     st.stage = "resolving"
     url = None
@@ -475,7 +612,7 @@ async def _play(app_, st: PlayState, kitsu_id: str, ep: int | None, chosen) -> d
             core._resolved.set(key, url)
         break
     if url is None:
-        return {"ok": False, "error": "Ninguno de los torrents está disponible en tu debrid ahora"}
+        raise PlayError("Ninguno de los torrents está disponible en tu debrid ahora")
 
     stremio_id = f"kitsu:{kitsu_id}:{ep}" if ep is not None else f"kitsu:{kitsu_id}"
     job = None
@@ -485,23 +622,65 @@ async def _play(app_, st: PlayState, kitsu_id: str, ep: int | None, chosen) -> d
         )
         if job is not None and ep is not None:
             core._spawn(prefetch_next(app_, meta, kitsu_id, ep, it.infohash, job))
-    # Con audio en español no hace falta esperar subtítulos.
-    st.paused = bool(job is not None and settings(app_)["wait_subs"] and not it.audio_es)
-    await player.play(str(url), st.title, paused=st.paused)
-    if it.audio_es:
-        core._spawn(player.select_spanish_audio())
-    st.stage, st.text = "playing", "Reproduciendo en MPV"
     app_.state.history.save(
         kitsu_id,
         {"id": kitsu_id, "title": title, "ep": ep, "release": it.title,
-         "poster": (await _poster_for(app_, kitsu_id))},
+         "poster": (await _poster_for(app_, kitsu_id)), "total": meta.episode_count},
     )  # fmt: skip
+    return Picked(meta, title, ep, it, url, job)
+
+
+async def _play(app_, st: PlayState, kitsu_id: str, ep: int | None, chosen,  # noqa: ANN001
+                from_start: bool = False) -> dict:  # fmt: skip
+    from app import main as core
+
+    player: Player = app_.state.player
+    if not player.available:
+        return {"ok": False, "error": f"No encuentro tu MPV en {player.path}"}
+    try:
+        p = await pick_and_resolve(app_, st, kitsu_id, ep, chosen)
+    except PlayError as e:
+        return {"ok": False, "error": str(e)}
+    ep, it, job = p.ep, p.it, p.job
+    # Con audio en español no hace falta esperar subtítulos.
+    st.paused = bool(job is not None and settings(app_)["wait_subs"] and not it.audio_es)
+    hist: History = app_.state.history
+    start = None if from_start else resume_at(hist.entry(kitsu_id), ep)
+    await player.play(str(p.url), st.title, paused=st.paused, start=start)
+    if it.audio_es:
+        core._spawn(player.select_spanish_audio())
+    st.stage, st.text = "playing", "Reproduciendo en MPV"
+    core._spawn(track_progress(app_, st, kitsu_id, ep))
     if job is not None:
         st.job_key = job.key
         core._spawn(feed_subs(app_, st, job))
     else:
         st.subs = "none"
-    return {"ok": True, "title": st.title, "release": it.title}
+    return {"ok": True, "title": st.title, "release": it.title, "start": start}
+
+
+async def track_progress(app_, st: PlayState, kitsu_id: str, ep: int | None) -> None:  # noqa: ANN001
+    """Guarda por qué minuto vas mientras MPV está abierto (y al cerrarlo)."""
+    player: Player = app_.state.player
+    hist: History = app_.state.history
+    pos = dur = 0.0
+    saved = time.monotonic()
+    await asyncio.sleep(3)
+    while player.running and app_.state.play.id == st.id:
+        if (got := await player.position()) is not None:
+            pos, dur = got
+            if pos >= 5 and time.monotonic() - saved >= TRACK_SAVE_S:
+                hist.set_pos(kitsu_id, ep, pos, dur)
+                saved = time.monotonic()
+        await asyncio.sleep(TRACK_POLL_S)
+    if pos >= 5:
+        done = hist.set_pos(kitsu_id, ep, pos, dur)
+        log.info("Progreso %s ep %s: %.0f/%.0f s%s", kitsu_id, ep, pos, dur,
+                 " (visto)" if done else "")  # fmt: skip
+
+
+TRACK_POLL_S = 5
+TRACK_SAVE_S = 15
 
 
 # (kitsu_id, ep) → infohash con los subs ya preparados para cuando le des a "Ver".
@@ -522,7 +701,7 @@ async def prefetch_next(app_, meta, kitsu_id: str, ep: int, infohash: str, job) 
     try:
         await asyncio.wait_for(job.done.wait(), 30 * 60)
         r = await core.ranked_for(app_, meta, nxt)
-        order = [x for x in play_order(r, settings(app_).data) if x[2]]
+        order = [x for x in play_order(r, settings(app_).data, _untranslatable(app_)) if x[2]]
         if not order:
             log.info("App: ep %d sin torrents listos (⚡) para preparar", nxt)
             return

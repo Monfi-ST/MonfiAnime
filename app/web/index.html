@@ -2,8 +2,16 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="monfi-token" content="__MONFI_TOKEN__">
+<meta name="monfi-remote" content="__MONFI_REMOTE__">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MonfiAnime">
+<meta name="theme-color" content="#08060d">
+<link rel="apple-touch-icon" href="/app/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
 <title>MonfiAnime</title>
 <link rel="icon" href="/app/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -19,9 +27,15 @@
     <img src="/app/logo.svg" alt="" width="38" height="38">
     <span class="word">MONFI<em>ANIME</em></span>
   </a>
+  <button class="backbtn" id="backBtn" hidden title="Volver a donde estabas (Esc o Alt+←)">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg><span>Atrás</span>
+  </button>
   <form class="search" id="searchForm" role="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 4 11.6l4.4 4.4 1.4-1.4-4.4-4.4A6.5 6.5 0 0 0 10.5 4zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z"/></svg>
     <input id="q" type="search" placeholder="Buscar anime…" autocomplete="off" spellcheck="false">
+    <button type="button" class="fbtn" id="filterBtn" title="Buscar con filtros (tipo, género, año…)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v2l-7 7v5l-4 2v-7L3 7z"/></svg><span>Filtros</span>
+    </button>
   </form>
   <div class="ai" id="ai" title="Traductor con IA en este PC"><i></i><span>IA</span></div>
   <button class="waitsw" id="waitSw" title="MPV empieza en pausa y arranca solo cuando están los subtítulos en español"><b></b><span>Esperar subs ES</span></button>
@@ -37,6 +51,8 @@
 
 <div class="scrim" id="scrim" hidden></div>
 <aside class="drawer" id="drawer" hidden aria-label="Episodio"></aside>
+
+<div class="sheet" id="sheet" hidden role="dialog" aria-modal="true"><div class="sbox" id="sbox"></div></div>
 
 <div class="toast" id="toast" hidden>
   <div class="spin" id="toastSpin"></div>
