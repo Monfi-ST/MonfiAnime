@@ -1,0 +1,172 @@
+{
+ "data": [
+  {
+   "id": "7160",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai!",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions!",
+     "en_jp": "Chuunibyou demo Koi ga Shitai!",
+     "ja_jp": "中二病でも恋がしたい!"
+    },
+    "subtype": "TV"
+   }
+  },
+  {
+   "id": "7705",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai! Ren",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions!: Heart Throb",
+     "en_jp": "Chuunibyou demo Koi ga Shitai! Ren",
+     "ja_jp": "中二病でも恋がしたい！戀"
+    },
+    "subtype": "TV"
+   }
+  },
+  {
+   "id": "7556",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai!: Kirameki no... Slapstick Noel",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions!: Sparkling... Slapstick Noel",
+     "en_jp": "Chuunibyou demo Koi ga Shitai!: Kirameki no... Slapstick Noel",
+     "ja_jp": "中二病でも恋がしたい! 煌めきの... 聖爆誕祭（スラップステック・ノエル）"
+    },
+    "subtype": "special"
+   }
+  },
+  {
+   "id": "13524",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai! Movie: Take On Me",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions! the Movie: Take On Me",
+     "en_jp": "Chuunibyou demo Koi ga Shitai! Movie: Take On Me",
+     "ja_jp": "映画 中二病でも恋がしたい! -Take On Me-"
+    },
+    "subtype": "movie"
+   }
+  },
+  {
+   "id": "7293",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai! Lite",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions!: Chuni-Shorts",
+     "en_jp": "Chuunibyou demo Koi ga Shitai! Lite",
+     "ja_jp": "中二病でも恋がしたい！Lite"
+    },
+    "subtype": "ONA"
+   }
+  },
+  {
+   "id": "9132",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai! Ren: The Rikka Wars",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions!: Heart Throb - The Rikka Wars",
+     "en_jp": "Chuunibyou demo Koi ga Shitai! Ren: The Rikka Wars",
+     "ja_jp": "中二病でも恋がしたい！戀 再生の･･･邪王真眼黙示録（The Rikka Wars）"
+    },
+    "subtype": "special"
+   }
+  },
+  {
+   "id": "7773",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Takanashi Rikka Kai: Chuunibyou demo Koi ga Shitai! Movie",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions!: Rikka Version",
+     "en_jp": "Takanashi Rikka Kai: Chuunibyou demo Koi ga Shitai! Movie",
+     "ja_jp": "小鳥遊六花・改 ～劇場版 中二病でも恋がしたい！～"
+    },
+    "subtype": "movie"
+   }
+  },
+  {
+   "id": "7330",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai!: Depth of Field - Ai to Nikushimi Gekijou",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions! Specials",
+     "en_jp": "Chuunibyou demo Koi ga Shitai!: Depth of Field - Ai to Nikushimi Gekijou",
+     "ja_jp": "中二病でも恋がしたい！DEPTH OF FIELD ～ 愛と憎しみ劇場"
+    },
+    "subtype": "special"
+   }
+  },
+  {
+   "id": "8154",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai! Ren Lite",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions!: Heart Throb Lite Shorts",
+     "en_jp": "Chuunibyou demo Koi ga Shitai! Ren Lite",
+     "en_us": "Love, Chunibyo & Other Delusions!: Heart Throb Lite Shorts",
+     "ja_jp": "中二病でも恋がしたい！戀 Lite"
+    },
+    "subtype": "ONA"
+   }
+  },
+  {
+   "id": "8415",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai! Ren Specials",
+    "titles": {
+     "en": "Love, Chunibyo & Other Delusions: Heart Throb Specials",
+     "en_jp": "Chuunibyou demo Koi ga Shitai! Ren Specials",
+     "en_us": "Love, Chunibyo & Other Delusions: Heart Throb Specials",
+     "ja_jp": "中二病でも恋がしたい！戀 未放送ショートムービー"
+    },
+    "subtype": "special"
+   }
+  },
+  {
+   "id": "41678",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai! Movie: Take On Me Mini-Drama - Koukai Chokuzen no... Kaiko Gekijou",
+    "titles": {
+     "en_jp": "Chuunibyou demo Koi ga Shitai! Movie: Take On Me Mini-Drama - Koukai Chokuzen no... Kaiko Gekijou",
+     "ja_jp": "「映画 中二病でも恋がしたい！ -Take On Me-」ミニドラマ『公開直前の・・・回顧劇場』"
+    },
+    "subtype": "special"
+   }
+  },
+  {
+   "id": "42215",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Chuunibyou demo Koi ga Shitai! Movie: Take On Me - Weekly Short Movie \"Kotatsu DE Photo Session\"",
+    "titles": {
+     "en_jp": "Chuunibyou demo Koi ga Shitai! Movie: Take On Me - Weekly Short Movie \"Kotatsu DE Photo Session\"",
+     "ja_jp": "映画 中二病でも恋がしたい! -Take On Me-週替わりショートムービー「こたつ DE フォトセッション」"
+    },
+    "subtype": "movie"
+   }
+  },
+  {
+   "id": "8360",
+   "type": "anime",
+   "attributes": {
+    "canonicalTitle": "Takanashi Rikka Kai: Chuunibyou demo Koi ga Shitai! Movie Lite",
+    "titles": {
+     "en_jp": "Takanashi Rikka Kai: Chuunibyou demo Koi ga Shitai! Movie Lite",
+     "ja_jp": "映画中二病でも恋がしたい!Lite"
+    },
+    "subtype": "special"
+   }
+  }
+ ]
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="monfi-token" content="__MONFI_TOKEN__">
+<title>MonfiAnime</title>
+<link rel="icon" href="/app/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow+Semi+Condensed:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/app/app.css">
+</head>
+<body>
+<div class="bg" aria-hidden="true"><div class="mosaic" id="mosaic"></div><div class="shade"></div></div>
+
+<header class="top">
+  <a class="brand" href="#" data-go="home" aria-label="Inicio">
+    <img src="/app/logo.svg" alt="" width="38" height="38">
+    <span class="word">MONFI<em>ANIME</em></span>
+  </a>
+  <form class="search" id="searchForm" role="search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 4 11.6l4.4 4.4 1.4-1.4-4.4-4.4A6.5 6.5 0 0 0 10.5 4zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z"/></svg>
+    <input id="q" type="search" placeholder="Buscar anime…" autocomplete="off" spellcheck="false">
+  </form>
+  <div class="ai" id="ai" title="Traductor con IA en este PC"><i></i><span>IA</span></div>
+  <button class="waitsw" id="waitSw" title="MPV empieza en pausa y arranca solo cuando están los subtítulos en español"><b></b><span>Esperar subs ES</span></button>
+  <button class="gear" data-go="settings" title="Opciones" aria-label="Opciones">
+    <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.4-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3.3h-4l-.4 2.7a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.4 2.5-1c.5.4 1.1.7 1.7 1l.4 2.7h4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
+  </button>
+</header>
+
+<div class="layout">
+  <aside class="rail" id="rail" aria-label="Seguir viendo"></aside>
+  <main id="view"></main>
+</div>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-label="Episodio"></aside>
+
+<div class="toast" id="toast" hidden>
+  <div class="spin" id="toastSpin"></div>
+  <div class="tbody"><div id="toastText"></div><div class="bar" id="toastBar" hidden><i></i></div></div>
+</div>
+
+<template id="tplCard">
+  <button class="card"><div class="poster"><img loading="lazy" alt=""></div><div class="ct"></div><div class="cs"></div></button>
+</template>
+
+<script src="/app/app.js"></script>
+</body>
+</html>

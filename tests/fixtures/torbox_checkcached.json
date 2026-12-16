@@ -1,0 +1,22 @@
+{
+ "success": true,
+ "error": null,
+ "detail": "Torrent cache status retrieved successfully.",
+ "data": {
+  "7f9597b56e0c4f47200d3479d726f558dc6f1c0c": {
+   "name": "[Judas] Super no Ura de Yani Suu Futari (Smoking Behind the Supermarket with You) - S01E09 [1080p][HEVC x265 10bit][Multi-Subs] (Weekly)",
+   "size": 160151926,
+   "hash": "7f9597b56e0c4f47200d3479d726f558dc6f1c0c",
+   "files": [
+    {
+     "id": 0,
+     "name": "[Judas] Yanisuu - S01E09/[Judas] Yanisuu - S01E09.mkv",
+     "size": 160151926,
+     "opensubtitles_hash": "fd0559dbd9cbdb06",
+     "short_name": "[Judas] Yanisuu - S01E09.mkv",
+     "mimetype": "video/x-matroska"
+    }
+   ]
+  }
+ }
+}

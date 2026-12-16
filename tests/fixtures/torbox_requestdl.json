@@ -1,0 +1,6 @@
+{
+ "success": true,
+ "error": null,
+ "detail": "Torrent download requested successfully.",
+ "data": "https://store-000.example.tb-cdn.st/dl/TOKEN"
+}

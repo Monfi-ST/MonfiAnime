@@ -1,0 +1,32 @@
+import pytest
+
+from app import config
+from app.ai import AIManager
+from app.sources import nyaa
+from app.subs import tools
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ffprobe(monkeypatch) -> None:
+    """Las URLs de los tests son falsas: sin esto, ffprobe intentaría conectarse. Los tests
+    que necesitan pistas sustituyen `probe_streams` con las suyas."""
+    monkeypatch.setattr(tools, "probe_streams", lambda url: [])
+
+
+@pytest.fixture(autouse=True)
+def _fresh_nyaa(monkeypatch) -> None:
+    """Sin espaciado entre peticiones ni restos (caché, pausas) de otros tests."""
+    monkeypatch.setattr(config, "NYAA_MIN_INTERVAL", 0.0)
+    nyaa.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ai(monkeypatch) -> None:
+    """Los tests no tocan la IA real (ni su PID en data/ ni el Ollama que esté encendido)."""
+    monkeypatch.setattr(AIManager, "kill_orphan", lambda self: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_nekobt(monkeypatch) -> None:
+    """nekoBT apagado salvo en sus propios tests (que lo activan con un transporte falso)."""
+    monkeypatch.setattr(config, "NEKOBT", False)

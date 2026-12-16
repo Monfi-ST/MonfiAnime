@@ -1,0 +1,74 @@
+{
+ "total_pages": 1,
+ "total_count": 1,
+ "per_page": 50,
+ "page": 1,
+ "data": [
+  {
+   "id": "11024607",
+   "type": "subtitle",
+   "attributes": {
+    "subtitle_id": "11024607",
+    "language": "es",
+    "download_count": 0,
+    "new_download_count": 582,
+    "hearing_impaired": false,
+    "hd": true,
+    "fps": 0.0,
+    "votes": 0,
+    "ratings": 0.0,
+    "from_trusted": null,
+    "foreign_parts_only": false,
+    "upload_date": "2026-02-22T23:38:13Z",
+    "ai_translated": true,
+    "nb_cd": 1,
+    "slug": "horriblesubs-chuunibyou-demo-koi-ga-shitai-ren-s02e11-720p-45aa1559-4e70-4e65-b2db-5c6d7dfc2675",
+    "machine_translated": false,
+    "release": "[HorribleSubs] Chuunibyou demo Koi ga Shitai. Ren - S02E11 [720p]",
+    "comments": "",
+    "legacy_subtitle_id": null,
+    "legacy_uploader_id": 1,
+    "uploader": {
+     "uploader_id": 2,
+     "name": "system",
+     "rank": "VIP Member"
+    },
+    "feature_details": {
+     "feature_id": 1340482,
+     "feature_type": "Episode",
+     "year": 2014,
+     "title": "Blue Moon Ragnarok",
+     "movie_name": "Love, Chunibyo &amp; Other Delusions! - S02E11  Blue Moon Ragnarok",
+     "imdb_id": 3700226,
+     "tmdb_id": 1026773,
+     "season_number": 2,
+     "episode_number": 11,
+     "parent_imdb_id": 2321542,
+     "parent_title": "Love, Chunibyo & Other Delusions!",
+     "parent_tmdb_id": 45501,
+     "parent_feature_id": 13672
+    },
+    "url": "https://www.opensubtitles.com/es/subtitles/horriblesubs-chuunibyou-demo-koi-ga-shitai-ren-s02e11-720p-45aa1559-4e70-4e65-b2db-5c6d7dfc2675",
+    "related_links": [
+     {
+      "label": "All subtitles for Tv Show Love, Chunibyo & Other Delusions!",
+      "url": "https://www.opensubtitles.com/es/features/redirect/13672",
+      "img_url": "https://s1.opensubtitles.com/features/2/7/6/13672.jpg"
+     },
+     {
+      "label": "All subtitles for Episode blue moon ragnarok",
+      "url": "https://www.opensubtitles.com/es/features/redirect/1340482",
+      "img_url": "https://s5.opensubtitles.com/features/2/8/4/1340482.jpg"
+     }
+    ],
+    "files": [
+     {
+      "file_id": 11921028,
+      "cd_number": 1,
+      "file_name": "[HorribleSubs] Chuunibyou demo Koi ga Shitai. Ren - S02E11 [720p]"
+     }
+    ]
+   }
+  }
+ ]
+}
