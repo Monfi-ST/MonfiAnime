@@ -17,6 +17,7 @@ DEFAULTS: dict = {
     "max_size_gb": 0,  # 0 = sin límite (por episodio; los packs no cuentan)
     "show_unplayable": True,  # en la lista, enseñar también lo bloqueado/no disponible
     "wait_subs": True,  # MPV arranca en pausa hasta tener los subs en español
+    "auto_next": True,  # al acabar un episodio, MPV pasa solo al siguiente
     "audio_es": False,  # primero lo que tiene audio en español (doblaje)
 }
 _CHOICES = {

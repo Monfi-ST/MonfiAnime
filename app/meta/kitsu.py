@@ -7,10 +7,11 @@ from dataclasses import dataclass
 
 import httpx
 
+from app import config
 from app.cache import TTLCache
 from app.parsing.release import ROMAN, distinctive_tokens, season_from_title, title_tokens
 
-API = "https://kitsu.io/api/edge/anime/"
+API = config.KITSU_API + "/anime/"
 _cache = TTLCache(ttl=24 * 3600)
 _SEASON_WORDS = re.compile(
     r"\b\d{1,2}(?:st|nd|rd|th)\s+Season\b|\bSeason\s*\d{1,2}\b|\bS\d{1,2}\b", re.I

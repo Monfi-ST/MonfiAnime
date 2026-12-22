@@ -3,7 +3,7 @@ import pytest
 from app import config
 from app.ai import AIManager
 from app.sources import nyaa
-from app.subs import tools
+from app.subs import animetosho, mkvsubs, tools
 
 
 @pytest.fixture(autouse=True)
@@ -14,10 +14,23 @@ def _no_real_ffprobe(monkeypatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_ranges(monkeypatch, request) -> None:
+    """Lo mismo con la lectura por el índice del MKV (tiene sus propios tests)."""
+    if "mkvsubs" in request.node.nodeid:
+        return
+
+    def no(url, outs, client=None, on_part=None):  # noqa: ANN001, ARG001
+        raise mkvsubs.NoIndex("tests")
+
+    monkeypatch.setattr(mkvsubs, "extract", no)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_nyaa(monkeypatch) -> None:
     """Sin espaciado entre peticiones ni restos (caché, pausas) de otros tests."""
     monkeypatch.setattr(config, "NYAA_MIN_INTERVAL", 0.0)
     nyaa.reset()
+    monkeypatch.setattr(animetosho, "_down_until", 0.0)
 
 
 @pytest.fixture(autouse=True)

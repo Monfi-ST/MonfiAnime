@@ -123,6 +123,9 @@ class History:
             eps[n] = {"done": True, "ts": now}
         elif action == "unwatched":
             eps.pop(n, None)
+            if not eps:  # se marcó sin querer: que no se quede en "Seguir viendo"
+                self.remove(kitsu_id)
+                return {}
         elif action == "upto":
             eps = {k: v for k, v in eps.items() if k == 0}
             eps.update({k: {"done": True, "ts": now} for k in range(1, n + 1)})

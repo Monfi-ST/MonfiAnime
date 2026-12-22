@@ -29,6 +29,7 @@ from app.subs.translate.service import TranslationService
 from app.subs.translate.subtext import SubText
 
 log = logging.getLogger(__name__)
+EARLY_S = 180  # con estos segundos de subs ya leídos se empieza a traducir
 REF_CANDIDATES = 4  # pistas inglesas que se comparan como referencia
 # Menos líneas de diálogo que esto = la pista inglesa solo trae carteles y canciones (un
 # episodio normal tiene 220-350; las de carteles de [YURI] Chuunibyou BD, 10-47).
@@ -85,6 +86,7 @@ class Job:
     embedded_es: tuple[str, int, str | None] | None = None  # (origen, pista, extensión)
     embedded: Path | None = None  # la pista española incluida, como SRT
     embedded_done: asyncio.Event = field(default_factory=asyncio.Event)
+    early_context: str = ""  # si no está vacío, se traduce según se va leyendo
     task: asyncio.Task | None = None
 
     def orig_path(self, c: SubCandidate) -> Path:
@@ -103,6 +105,40 @@ class Job:
     @property
     def has_human(self) -> bool:
         return any(not c.ai for c in self.candidates)
+
+
+class _Early:
+    """Traduce los subs ingleses según se van leyendo del vídeo, sin esperar al final."""
+
+    def __init__(self, manager: SubsManager, job: Job) -> None:
+        self.manager, self.job = manager, job
+        self.loop = asyncio.get_running_loop()
+        self.latest: tuple[dict[int, str], float] | None = None
+        self.stopped = False
+        self.task: asyncio.Task | None = None
+
+    def on_part(self, texts: dict[int, str], until: float) -> None:  # desde el hilo que lee
+        if self.job.early_context and until >= EARLY_S and not self.stopped:
+            self.loop.call_soon_threadsafe(self._new, texts, until)
+
+    def _new(self, texts: dict[int, str], until: float) -> None:
+        self.latest = (texts, until)
+        if self.task is None and not self.stopped:
+            self.task = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        while self.latest and not self.stopped:
+            (texts, until), self.latest = self.latest, None
+            score, text = max((tools.dialogue_score(x.encode()), x) for x in texts.values())
+            per_min = MIN_DIALOGUE / 24 / 2  # la mitad del mínimo: puede haber un opening
+            if score >= per_min * until / 60:  # si no, es la pista de los carteles
+                await self.manager.translation.translate_part(
+                    text, until, self.job.dir, self.job.early_context
+                )
+        self.task = None
+
+    def stop(self) -> None:
+        self.stopped = True  # lo que esté a medias acaba (translate_file espera su turno)
 
 
 class SubsManager:
@@ -317,6 +353,9 @@ class SubsManager:
         if (cached := self.translation.cached(job.dir)) is not None:
             job.translated = cached
             return
+        self.translation.warm()  # la IA se enciende mientras se saca la pista
+        context = f"Subtitles of the anime {' / '.join(meta.titles[:2])}. Casual spoken dialogue."
+        job.early_context = context
         try:
             # Con un sub de IA que sincronizar, la referencia puede acabar siendo el audio.
             ref = await self._reference(job, audio=job.best is not None)
@@ -326,7 +365,6 @@ class SubsManager:
         if ref is None or ref.suffix not in (".ass", ".srt"):
             log.info("Subs %s: el vídeo no tiene subs ingleses de texto; no se traduce", job.key)
             return
-        context = f"Subtitles of the anime {' / '.join(meta.titles[:2])}. Casual spoken dialogue."
         job.translated = await self.translation.translate_file(ref, job.dir, context)
 
     async def _reference(self, job: Job, audio: bool = True) -> Path | None:
@@ -366,11 +404,12 @@ class SubsManager:
         """Saca todas las pistas inglesas de una vez y se queda con la que tiene diálogo (hay
         releases cuya primera pista inglesa solo trae carteles y canciones)."""
         outs = [(i, job.dir / f"tmp.ref{n}{ext}") for n, (i, ext) in enumerate(tracks)]
-        log.info("Subs %s: extrayendo pistas inglesas %s con ffmpeg", job.key,
+        log.info("Subs %s: extrayendo pistas inglesas %s", job.key,
                  ", ".join(str(i) for i, _ in tracks))  # fmt: skip
         t0 = time.monotonic()
+        early = _Early(self, job)
         try:
-            await asyncio.to_thread(tools.extract_many, job.url, outs)
+            await asyncio.to_thread(tools.extract_many, job.url, outs, early.on_part)
             scored = [(tools.dialogue_score(p.read_bytes()), -n, p)
                       for n, (_, p) in enumerate(outs) if p.exists()]  # fmt: skip
             if not scored:
@@ -387,6 +426,7 @@ class SubsManager:
             path = job.dir / ("ref" + best.suffix)
             shutil.move(best, path)
         finally:
+            early.stop()
             for _, p in outs:
                 p.unlink(missing_ok=True)
         others = {tracks[-n][0]: s for s, n, _ in scored if n != neg}

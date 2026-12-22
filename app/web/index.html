@@ -9,7 +9,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="MonfiAnime">
-<meta name="theme-color" content="#08060d">
+<meta name="theme-color" content="#0f0b16">
 <link rel="apple-touch-icon" href="/app/icon-180.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <title>MonfiAnime</title>
@@ -39,13 +39,19 @@
   </form>
   <div class="ai" id="ai" title="Traductor con IA en este PC"><i></i><span>IA</span></div>
   <button class="waitsw" id="waitSw" title="MPV empieza en pausa y arranca solo cuando están los subtítulos en español"><b></b><span>Esperar subs ES</span></button>
+  <button class="wlbtn" data-go="pendientes" title="Pendientes: lo que has apuntado para ver" aria-label="Pendientes">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg><i id="wlCount" hidden></i>
+  </button>
   <button class="gear" data-go="settings" title="Opciones" aria-label="Opciones">
     <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.4-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3.3h-4l-.4 2.7a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.4 2.5-1c.5.4 1.1.7 1.7 1l.4 2.7h4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
   </button>
 </header>
 
 <div class="layout">
-  <aside class="rail" id="rail" aria-label="Seguir viendo"></aside>
+  <aside class="rail" aria-label="Seguir viendo y pendientes">
+    <div class="railbg" id="railBg" aria-hidden="true"></div>
+    <div class="railin"><div id="rail"></div><div id="railWl"></div></div>
+  </aside>
   <main id="view"></main>
 </div>
 

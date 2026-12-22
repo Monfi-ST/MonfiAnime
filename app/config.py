@@ -149,3 +149,7 @@ TORRENTIO = os.getenv("TORRENTIO", "1").strip() not in ("0", "false", "no")
 TORRENTIO_URL = os.getenv("TORRENTIO_URL", "https://torrentio.strem.fun").rstrip("/")
 MPV_PIPE = os.getenv("MPV_PIPE", r"\\.\pipe\monfianime-mpv")
 APP_HISTORY = Path(os.getenv("APP_HISTORY", str(DATA_DIR / "history.json")))
+APP_WATCHLIST = Path(os.getenv("APP_WATCHLIST", str(DATA_DIR / "watchlist.json")))
+
+# Kitsu migra de kitsu.io a kitsu.app (el 20-12-2026 kitsu.io daba timeout)
+KITSU_API = os.getenv("KITSU_API", "https://kitsu.app/api/edge").rstrip("/")

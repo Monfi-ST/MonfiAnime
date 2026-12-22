@@ -327,3 +327,38 @@ async def test_manager_translation_waits_for_reference(tmp_path) -> None:
         assert job.translated and job.translated.name == "translated.fake.srt"
         # Otra apertura del mismo vídeo reutiliza el trabajo.
         assert subs.prepare("kitsu:13672:11", ts.META, ts.JUDAS, 11, 2, ts.URL_S2E11) is job
+
+
+async def test_early_part_is_not_translated_twice(tmp_path) -> None:
+    from app.subs.translate.service import TranslationService
+
+    asked: list[str] = []
+
+    class Local:
+        name = "local"
+        on_part = on_progress = None
+
+        async def usage(self):  # noqa: ANN202
+            return None
+
+        async def translate(self, lines, context):  # noqa: ANN001, ANN202, ARG002
+            asked.extend(lines)
+            out = [f"ES {x}" for x in lines]
+            self.on_part(lines, out)
+            return out
+
+    def cue(n: int) -> str:
+        return f"{n}\n00:{n:02d}:00,000 --> 00:{n:02d}:02,000\nLine {'abcdefgh'[n]}\n"
+
+    svc = TranslationService(Local(), warn_pct=10)
+    out = tmp_path / "job"
+    await svc.translate_part("\n".join(map(cue, range(1, 4))), 200.0, out, "")
+    path, until = svc.live["job"]
+    assert until == 200.0 and "ES Line b" in path.read_text()
+    ref = tmp_path / "ref.srt"
+    ref.write_text("\n".join(map(cue, range(1, 7))))
+    done = await svc.translate_file(ref, out, "")
+    assert asked == [f"Line {c}" for c in "bcdefg"]  # cada línea, una sola vez
+    text = done.read_text()
+    assert all(f"ES Line {c}" in text for c in "bcdefg")
+    assert svc.memo == {}

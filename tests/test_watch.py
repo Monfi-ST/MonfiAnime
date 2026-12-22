@@ -80,3 +80,12 @@ def test_relations_from_kitsu() -> None:
         ("1", "Temporada anterior"),
         ("3", "Siguiente temporada"),
     ]
+
+
+def test_unmarking_the_only_episode_leaves_no_entry(tmp_path) -> None:
+    h = History(tmp_path / "h.json")
+    h.mark("1", "watched", 5, {"title": "A"})
+    h.mark("1", "watched", 7, {})
+    assert summary(h.mark("1", "unwatched", 7, {}))["watched"] == 1
+    assert h.mark("1", "unwatched", 5, {}) == {}
+    assert h.recent() == []

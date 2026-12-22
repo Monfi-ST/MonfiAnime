@@ -36,12 +36,89 @@ function mosaic(posters) {
   }
 }
 
+/* El fondo de la columna izquierda mezcla lo que estás viendo (o, si no hay nada, lo pendiente). */
+let railBgKey = null;
+function railMix(posters) {
+  posters = posters.filter(Boolean).slice(0, 8);
+  const key = posters.join("|");
+  if (key === railBgKey) return;
+  railBgKey = key;
+  const n = posters.length ? Math.max(6, posters.length + (posters.length % 2)) : 0;
+  $("#railBg").replaceChildren(...Array.from({ length: n }, (_, i) => {
+    const img = new Image();
+    img.src = posters[(i + (i >> 1)) % posters.length]; img.alt = ""; // desplazado: no repite en columna
+    return img;
+  }));
+}
+
+/* ---------- pendientes ---------- */
+const MARK_ICON = '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>';
+let WL = [];
+const pendingOf = (a) => WL.find((x) => (a.id && x.id === a.id) || (a.anilist && x.anilist === a.anilist));
+async function loadPending() {
+  WL = (await api("/api/watchlist").catch(() => ({}))).items || [];
+  paintPending();
+}
+async function togglePending(a) {
+  const had = pendingOf(a);
+  let id = had?.id || a.id;
+  if (!id) {
+    const k = await api(`/api/kitsu_for/${a.anilist}?title=` + encodeURIComponent(a.title)).catch(() => ({}));
+    if (!k.kitsu_id) { toast(k.error || "No se ha podido apuntar", { spin: false, err: true }); hideToast(4000); return; }
+    id = k.kitsu_id;
+  }
+  const r = await api("/api/watchlist", { kitsu_id: id, on: !had, title: a.title, poster: a.poster, anilist: a.anilist,
+    year: a.year, format: a.format || KIND[a.subtype] || a.subtype }).catch(() => ({ error: "El servidor no responde" }));
+  if (r.error) { toast(r.error, { spin: false, err: true }); hideToast(4000); return; }
+  WL = r.items;
+  toast(had ? "Quitado de pendientes" : "Apuntado en pendientes", { spin: false }); hideToast(1800);
+  paintPending();
+}
+/* Todo lo que depende de la lista: marcadores de las tarjetas, columna, contador y ficha. */
+function paintMarker(mk) {
+  const on = !!pendingOf(mk.anime);
+  mk.classList.toggle("on", on); mk.title = on ? "Quitar de pendientes" : "Apuntar en pendientes";
+}
+function paintPending() {
+  document.querySelectorAll(".mk").forEach(paintMarker);
+  const n = $("#wlCount");
+  n.hidden = !WL.length; n.textContent = WL.length;
+  const box = $("#railWl");
+  box.innerHTML = `<h2>Pendientes${WL.length ? "<button>Ver todos</button>" : ""}</h2>`;
+  if (!WL.length) box.append(el('<p class="hint">Apunta lo que quieras ver con el marcador de cada carátula.</p>'));
+  else {
+    $("button", box).onclick = () => go("pendientes");
+    const g = el('<div class="wlgrid"></div>');
+    for (const x of WL.slice(0, 12)) {
+      const b = el(`<button title="${esc(x.title + "\n" + pendingLine(x))}" aria-label="${esc(x.title)}"><img src="${esc(x.poster)}" alt="" loading="lazy"></button>`);
+      b.onclick = () => go("anime/" + x.id);
+      g.append(b);
+    }
+    box.append(g);
+  }
+  paintMarkBtn();
+}
+async function pendingView() {
+  await loadPending();
+  view.innerHTML = "";
+  const sec = el(`<section class="section"><h2>Pendientes de ver</h2><div class="grid"></div></section>`);
+  for (const x of WL) $(".grid", sec).append(card(x, pendingLine(x)));
+  if (!WL.length) $(".grid", sec).replaceWith(el('<div class="empty">Aún no has apuntado nada. Pasa el ratón por una carátula y pulsa el marcador, o usa el botón «Pendiente» de la ficha.</div>'));
+  view.append(sec);
+}
+
 /* ---------- tarjetas ---------- */
+const KIND = { TV: "TV", movie: "Película", OVA: "OVA", ONA: "ONA", special: "Especial", music: "Música" };
 function card(a, sub, onClick) {
   const c = $("#tplCard").content.firstElementChild.cloneNode(true);
   const img = $("img", c);
   if (a.poster) img.src = a.poster; else img.replaceWith(el('<div class="skel"></div>'));
   if (a.score) $(".poster", c).append(el(`<span class="score">★ ${(a.score / 10).toFixed(1)}</span>`));
+  const mk = el(`<span class="mk">${MARK_ICON}</span>`);
+  mk.anime = a;
+  mk.onclick = (e) => { e.stopPropagation(); togglePending(a); };
+  paintMarker(mk);
+  $(".poster", c).append(mk);
   $(".ct", c).textContent = a.title;
   $(".cs", c).textContent = sub || "";
   c.title = a.title_en && a.title_en !== a.title ? `${a.title}\n${a.title_en}` : a.title;
@@ -59,6 +136,21 @@ async function openFromAniList(a) {
 }
 const aniSub = (a) => [a.format, a.year, a.airing > 1 ? `en emisión · ep ${a.airing - 1}` : a.airing === 1 ? "próximamente" : a.episodes ? a.episodes + " eps" : ""]
   .filter(Boolean).join(" · ");
+
+/* Pregunta con el estilo de la app. Devuelve true si se acepta; Esc o pulsar fuera = no. */
+function ask({ title, text = "", name = "", poster = "", ok = "Aceptar" }) {
+  const back = document.activeElement;
+  const d = el(`<dialog class="ask" aria-label="${esc(title)}"><div class="abody">
+    ${poster ? `<img src="${esc(poster)}" alt="">` : ""}<div><h3>${esc(title)}</h3>${name ? `<b>${esc(name)}</b>` : ""}<p>${esc(text)}</p></div></div>
+    <div class="aacts"><button class="btn ghost small" value="no">Cancelar</button><button class="btn primary small" value="yes">${esc(ok)}</button></div></dialog>`);
+  document.body.append(d);
+  return new Promise((done) => {
+    d.onclick = (e) => { if (e.target === d) d.close(); else if (e.target.closest("button")) d.close(e.target.closest("button").value); };
+    d.onkeydown = (e) => e.stopPropagation(); // que Esc no salga también de la ficha
+    d.onclose = () => { d.remove(); back?.focus?.(); done(d.returnValue === "yes"); };
+    d.showModal();
+  });
+}
 
 /* ---------- navegación ----------
    Cada pantalla es una entrada del historial (#, #search?…, #anime/ID): el botón Atrás (y
@@ -82,10 +174,13 @@ async function route() {
   const fresh = freshNav; freshNav = false;
   $("#backBtn").hidden = !h;
   rendering = true;
+  // Entrando directo a una ficha también hace falta el collage del fondo.
+  if (h && !$("#mosaic").childElementCount) api("/api/discover").then((d) => mosaic((d.sections || []).flatMap((s) => s.items.map((a) => a.poster)))).catch(() => {});
   let m;
   try {
     if (h === "settings") await settingsView();
     else if (h === "setup") await setupView();
+    else if (h === "pendientes") await pendingView();
     else if ((m = h.match(/^anime\/(\d+)/))) await openAnime(m[1]);
     else if (h === "search" || h.startsWith("search?")) await searchView(new URLSearchParams(h.split("?")[1] || ""));
     else { $("#q").value = ""; await home(); }
@@ -121,19 +216,50 @@ const clock = (s) => {
 function progressLine(p, movie) {
   if (movie) return p.resume ? `A medias · ${clock(p.resume.pos)} de ${clock(p.resume.dur)}` : p.eps?.["0"]?.done ? "Vista ✓" : "Película";
   if (p.complete) return `Completada ✓ · ${p.watched} eps`;
+  const air = AIR[p.id];
+  if (isNew(p)) return `Ep ${p.next} recién salido`;
+  if (air?.next && p.watched && p.next === air.next.episode) return `Al día · ep ${p.next} ${whenAirs(air.next.airingAt)}`;
   const of = p.total ? ` de ${p.total}` : "";
   if (p.resume) return `Ep ${p.next} a medias · ${clock(p.resume.pos)}`;
   return p.watched ? `${p.watched}${of} vistos · sigue el ${p.next}` : `Empieza por el ep ${p.next}`;
 }
+/* Episodios nuevos: nada de avisos; un punto junto al anime y la línea de siempre lo dicen. */
+let AIR = {}, airAt = 0;
+async function loadAiring() {
+  if (Date.now() - airAt < 15 * 60000) return;
+  airAt = Date.now();
+  const r = await api("/api/airing").catch(() => ({}));
+  if (JSON.stringify(r.items || {}) === JSON.stringify(AIR)) return;
+  AIR = r.items || {};
+  rail();
+}
+/* Solo si te falta justo el último: si vas por detrás, no hay prisa que meter. */
+const isNew = (p) => { const a = AIR[p.id]; return !!a && p.watched > 0 && !p.resume && p.next === a.aired && (a.status === "RELEASING" || a.recent); };
+function whenAirs(ts) {
+  const d = new Date(ts * 1000), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  const n = Math.round((day(d) - day(new Date())) / 86400000);
+  if (n <= 0) return "hoy a las " + d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  if (n === 1) return "mañana";
+  return n < 7 ? "el " + d.toLocaleDateString("es-ES", { weekday: "long" }) : `el ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+function pendingLine(x) {
+  const a = AIR[x.id];
+  if (a?.status === "NOT_YET_RELEASED") return a.next ? "Se estrena " + whenAirs(a.next.airingAt) : ymd(a.start) ? "Se estrena: " + ymd(a.start) : "Anunciado";
+  if (a?.status === "RELEASING" && a.aired) return `En emisión · va por el ep ${a.aired}`;
+  return [x.format, x.year].filter(Boolean).join(" · ");
+}
 async function rail() {
   const box = $("#rail");
   const h = await api("/api/history").catch(() => ({}));
+  loadAiring();
+  loadPending(); // al empezar un anime sale solo de pendientes
+  railMix((h.items || []).map((x) => x.poster));
   box.innerHTML = "<h2>Seguir viendo</h2>";
   if (!h.items?.length) { box.append(el('<p class="hint">Lo que veas aparecerá aquí con el episodio y el minuto por el que vas.</p>')); return; }
   for (const it of h.items) {
     const movie = it.ep == null && it.eps?.["0"];
     const pct = it.resume?.dur ? Math.round(100 * it.resume.pos / it.resume.dur) : it.total ? Math.round(100 * it.watched / it.total) : 0;
-    const row = el(`<div class="cw ${it.complete ? "complete" : ""}" role="button" tabindex="0">
+    const row = el(`<div class="cw ${it.complete ? "complete" : ""} ${isNew(it) ? "new" : ""}" role="button" tabindex="0">
       ${it.poster ? `<img src="${esc(it.poster)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
       <div><b>${esc(it.title)}</b><span>${esc(progressLine(it, movie))}</span>
         <div class="mini ${it.resume ? "partial" : ""}"><i style="width:${pct}%"></i></div></div>
@@ -142,7 +268,8 @@ async function rail() {
     row.onkeydown = (e) => { if (e.key === "Enter") go("anime/" + it.id); };
     $(".x", row).onclick = async (e) => {
       e.stopPropagation();
-      if (!confirm(`¿Quitar «${it.title}» de Seguir viendo? Se borra lo que has marcado como visto.`)) return;
+      if (!await ask({ title: "¿Quitar de Seguir viendo?", name: it.title, poster: it.poster, ok: "Quitar",
+        text: it.watched ? `Se borra tu progreso (${it.watched} ${it.watched === 1 ? "episodio visto" : "episodios vistos"}).` : "Se borra por dónde ibas." })) return;
       row.style.opacity = ".3";
       await api("/api/history/remove", { kitsu_id: it.id });
       rail();
@@ -181,10 +308,30 @@ async function home() {
   paint();
   view.append(gsec);
 }
+/* Flechas a los lados de una fila: solo aparece la del lado por el que queda algo. */
+function withArrows(sec) {
+  const r = $(".row", sec), wrap = el('<div class="rowwrap"></div>');
+  r.before(wrap); wrap.append(r);
+  const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>';
+  const btn = (cls, label, dir) => {
+    const b = el(`<button class="arrow ${cls}" aria-label="${label}" title="${label}">${icon}</button>`);
+    b.onclick = () => r.scrollBy({ left: dir * Math.max(168, Math.floor(r.clientWidth / 168 - 1) * 168), behavior: "smooth" });
+    wrap.append(b);
+    return b;
+  };
+  const prev = btn("prev", "Anteriores", -1), next = btn("next", "Ver más", 1);
+  const paint = () => {
+    prev.classList.toggle("off", r.scrollLeft < 8);
+    next.classList.toggle("off", r.scrollLeft + r.clientWidth > r.scrollWidth - 8);
+  };
+  r.addEventListener("scroll", paint, { passive: true });
+  new ResizeObserver(paint).observe(r);
+  return sec;
+}
 function row(s) {
   const sec = el(`<section class="section"><h2>${esc(s.title)}</h2><div class="row"></div></section>`);
   for (const a of s.items) $(".row", sec).append(card(a, aniSub(a), () => openFromAniList(a)));
-  return sec;
+  return withArrows(sec);
 }
 function grid(items) {
   const g = el('<div class="grid"></div>');
@@ -209,7 +356,7 @@ function seasonTip(dismissable) {
   const tip = el(`<div class="tip"><b>i</b><div><strong>Cada temporada es una ficha aparte.</strong>
     «Frieren» y «Frieren 2nd Season» son dos fichas distintas, cada una con sus episodios desde el 1.
     Si buscas una temporada concreta, escríbela («2nd Season», «Season 2»…) o entra en la ficha y usa
-    <em>Temporadas y relacionados</em>.</div>${dismissable ? '<button class="close" title="No volver a mostrar" aria-label="Cerrar">✕</button>' : ""}</div>`);
+    <em>Precuela</em> o <em>Secuela</em>, debajo de la sinopsis.</div>${dismissable ? '<button class="close" title="No volver a mostrar" aria-label="Cerrar">✕</button>' : ""}</div>`);
   if (dismissable) $(".close", tip).onclick = () => { try { localStorage.setItem(TIP_KEY, "1"); } catch (e) { /* nada */ } tip.remove(); };
   return tip;
 }
@@ -269,7 +416,7 @@ async function openAnime(id) {
   view.innerHTML = '<div class="empty">Cargando…</div>';
   const a = await api("/api/anime/" + id);
   if (a.error) { view.innerHTML = `<div class="empty">${esc(a.error)}</div>`; return; }
-  current = a;
+  current = a; marking = false;
   const next = a.progress?.next;
   page = next ? Math.floor((next - 1) / PAGE) : 0;
   const meta = [a.year, a.subtype && a.subtype.toUpperCase(), a.episodes ? a.episodes + " episodios" : a.aired ? a.aired + " emitidos" : "",
@@ -293,18 +440,174 @@ async function openAnime(id) {
   const syn = $(".syn", hero), more = $(".more", hero);
   requestAnimationFrame(() => { more.hidden = syn.scrollHeight <= syn.clientHeight + 2; });
   more.onclick = () => { const open = syn.classList.toggle("clamp"); more.textContent = open ? "Leer más" : "Leer menos"; };
-  const rel = el('<section class="section" id="rel" hidden><h2>Temporadas y relacionados</h2><p class="hint" style="margin:-6px 0 12px">Cada temporada es una ficha aparte, con sus episodios desde el 1.</p><div class="row"></div></section>');
-  view.append(rel);
+  view.append(sagaBox(null));
+  view.append(el('<div id="extra"></div>'));
   paintProgress();
-  api("/api/relations/" + id).then((r) => {
-    if (current?.id !== a.id || !r.items?.length) return;
-    for (const x of r.items) {
-      const c = card(x, [x.label, x.year].filter(Boolean).join(" · "));
-      if (["prequel", "sequel"].includes(x.role)) c.classList.add("seq");
-      $(".row", rel).append(c);
+  loadExtra(a);
+}
+
+/* ---------- ficha: precuela/secuela, información y voces (AniList) ---------- */
+async function loadExtra(a) {
+  const i = await api(`/api/info/${a.id}?` + new URLSearchParams({ title: a.title, year: a.year || "" })).catch(() => ({ error: "sin conexión" }));
+  if (current !== a) return;
+  if (i.error) { // sin AniList: al menos las temporadas que conoce Kitsu
+    const r = await api("/api/relations/" + a.id).catch(() => ({}));
+    if (current !== a) return;
+    const items = r.items || [], by = (k) => items.filter((x) => x.role === k);
+    $("#saga").replaceWith(sagaBox({ prequels: by("prequel"), sequels: by("sequel"), unsure: true }));
+    paintRelated(items.filter((x) => !["prequel", "sequel"].includes(x.role)));
+    return;
+  }
+  a.anilist = i.anilist;
+  const saved = pendingOf(a);
+  if (saved && !saved.anilist) { // apuntado sin saber su id de AniList: así se marca también en el inicio
+    saved.anilist = i.anilist;
+    api("/api/watchlist", { kitsu_id: a.id, on: true, anilist: i.anilist }).catch(() => {});
+  }
+  paintMarkBtn();
+  $("#saga").replaceWith(sagaBox(i));
+  const meta = $(".hero .meta");
+  if (i.studios.length) meta.append(el(`<span>${esc(i.studios[0])}</span>`));
+  if (i.next) meta.append(el(`<span class="air">Ep ${i.next.episode} ${esc(until(i.next.airingAt))}</span>`));
+  if (i.sequels.length) meta.append(el('<span class="hi">Tiene continuación</span>'));
+  paintFacts(i);
+  if (i.cast.items.length) paintCast(i);
+  paintRelated(i.others);
+}
+const openRel = (x) => x.id ? go("anime/" + x.id) : openFromAniList(x);
+function sagaBox(i) {
+  const box = el('<section class="saga" id="saga" aria-label="Precuela y secuela"></section>');
+  const side = (cls, title, sub, items, none) => {
+    const s = el(`<div class="sg ${cls} ${items?.length ? "has" : ""}"><h3>${title}${items?.length ? `<small>${sub}</small>` : ""}</h3></div>`);
+    if (!items) s.append(el('<p>Comprobando…</p>'));
+    else if (!items.length) s.append(el(`<p>${none}</p>`));
+    for (const x of items || []) {
+      const st = x.status === "NOT_YET_RELEASED" ? "soon" : x.status === "RELEASING" ? "airing" : "";
+      const b = el(`<button class="sgi">${x.poster ? `<img src="${esc(x.poster)}" alt="">` : '<div class="skel"></div>'}
+        <div><b>${esc(x.title)}</b><span>${esc([x.format || KIND[x.subtype], x.year, x.episodes ? x.episodes + " eps" : ""].filter(Boolean).join(" · "))}</span>
+        ${st ? `<span class="${st}"> · ${esc(x.status_txt)}</span>` : ""}</div></button>`);
+      b.onclick = () => openRel(x);
+      s.append(b);
     }
-    rel.hidden = false;
-  }).catch(() => {});
+    return s;
+  };
+  const u = i?.unsure;
+  box.append(
+    side("prev", "← Precuela", "va antes de este", i?.prequels, u ? "No consta ninguna." : "Ninguna: puedes empezar por aquí."),
+    side("next", "Secuela →", "la historia sigue aquí", i?.sequels, u ? "No consta ninguna." : "Sin continuación anunciada por ahora."));
+  return box;
+}
+function until(ts) {
+  const h = (ts * 1000 - Date.now()) / 3600000;
+  if (h <= 0) return "ya emitido";
+  if (h < 1) return "en menos de 1 h";
+  if (h < 24) return `en ${Math.floor(h)} h`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? "en 1 día" : `en ${d} días`;
+}
+const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const ymd = (d) => d?.year ? [d.day && d.month ? d.day : "", d.month ? MONTHS[d.month - 1] : "", d.year].filter(Boolean).join(" ") : "";
+function paintFacts(i) {
+  const start = ymd(i.start), end = ymd(i.end);
+  const aired = !start ? "" : i.status === "NOT_YET_RELEASED" ? `Desde el ${start}` : end && end !== start ? `${start} – ${end}` : i.status === "RELEASING" ? `${start} – hoy` : start;
+  const facts = [["Estudio", i.studios.join(", ")], ["Estado", i.status_txt], ["Formato", i.format], ["Temporada", i.season],
+    ["Emisión", aired], ["Duración", i.duration ? i.duration + (i.format === "Película" ? " min" : " min por episodio") : ""], ["Basado en", i.source], ["Título original", i.native]];
+  const sec = el(`<section class="section"><h2>Información</h2><dl class="facts">
+    ${facts.filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}
+    ${i.producers.length ? `<div class="wide"><dt>Producción</dt><dd>${esc(i.producers.join(", "))}</dd></div>` : ""}</dl></section>`);
+  if (i.next && i.next.airingAt * 1000 > Date.now()) {
+    const when = new Date(i.next.airingAt * 1000).toLocaleString("es-ES", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).replace(",", "").replace(/, (?=\d)/, " a las ");
+    $("h2", sec).after(el(`<div class="nextep"><b>El episodio ${i.next.episode} sale el ${esc(when)}</b><span>${esc(until(i.next.airingAt))}</span></div>`));
+  }
+  $("#extra").append(sec);
+}
+function paintCast(i) {
+  const c = i.cast;
+  const items = [...c.items];
+  let more = c.more, pageN = 1, lang = "ja";
+  const sec = el(`<section class="section"><div class="h2row"><h2>Personajes y voces</h2><div class="seg"></div>
+    <span class="hint">Pulsa un actor para ver sus otros animes.</span></div><div class="cast"></div></section>`);
+  const pic = (p) => p?.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : '<div class="noimg"></div>';
+  const btn = el('<button class="btn ghost small morebtn">Más personajes</button>');
+  const paint = () => {
+    $(".seg", sec).replaceChildren(...(items.some((x) => x.es) ? [["ja", "Japonés"], ["es", "Español"]] : []).map(([k, t]) => {
+      const b = el(`<button class="${k === lang ? "on" : ""}">${t}</button>`);
+      b.onclick = () => { lang = k; paint(); };
+      return b;
+    }));
+    $(".cast", sec).replaceChildren(...items.map((x) => {
+      const va = x[lang];
+      const r = el(`<div class="cm"><div>${pic(x.character)}<div class="t"><b>${esc(x.character.name)}</b><small>${esc(x.role)}</small></div></div>
+        ${va ? `<button class="va" title="Ver los animes de ${esc(va.name)}">${pic(va)}<div class="t"><b>${esc(va.name)}</b><small>${lang === "ja" ? "Japonés" : "Español"}</small></div></button>` : "<div></div>"}</div>`);
+      if (va) $(".va", r).onclick = () => openActor(va);
+      return r;
+    }));
+    btn.hidden = !more;
+  };
+  btn.onclick = async () => {
+    btn.disabled = true;
+    const r = await api(`/api/cast/${i.anilist}?page=${pageN + 1}`).catch(() => ({ error: "El servidor no responde" }));
+    btn.disabled = false;
+    if (r.error) { toast(r.error, { spin: false, err: true }); hideToast(4000); return; }
+    pageN++; items.push(...r.items); more = r.more; paint();
+  };
+  paint();
+  sec.append(btn);
+  $("#extra").append(sec);
+}
+function paintRelated(items) {
+  if (!items.length) return;
+  const sec = el('<section class="section"><h2>Relacionados</h2><div class="row"></div></section>');
+  for (const x of items) $(".row", sec).append(card(x, [x.label, x.year].filter(Boolean).join(" · "), () => openRel(x)));
+  $("#extra").append(withArrows(sec));
+}
+/* Panel de un actor de voz: primero los papeles en animes que ya conoces. */
+async function openActor(va) {
+  const seq = ++drawerSeq, d = $("#drawer");
+  const head = (s) => `<div class="vah">${s.image ? `<img src="${esc(s.image)}" alt="">` : ""}<div><h3>${esc(s.name)}</h3>
+    ${s.native ? `<span>${esc(s.native)}</span>` : ""}${s.from ? `<span>${esc(s.from)}</span>` : ""}</div><button class="close" aria-label="Cerrar">✕</button></div>`;
+  d.innerHTML = head(va) + '<div class="empty"><div class="spin" style="margin:0 auto"></div></div>';
+  d.hidden = false; $("#scrim").hidden = false; d.scrollTop = 0;
+  $(".close", d).onclick = closeDrawer;
+  let pageN = 1;
+  const s = await api(`/api/staff/${va.id}`).catch(() => ({ error: "El servidor no responde" }));
+  if (seq !== drawerSeq) return;
+  if (s.error) { $(".empty", d).textContent = s.error; return; }
+  d.innerHTML = head(s) + '<div class="known" hidden><h2>En animes que conoces</h2><div class="roles"></div></div><div class="other"><h2>Otros papeles</h2><div class="roles"></div></div>';
+  $(".close", d).onclick = closeDrawer;
+  const add = (roles) => {
+    for (const r of roles) {
+      if (r.anilist === current?.anilist) continue; // el que estás mirando
+      const b = el(`<button class="ro">${r.poster ? `<img src="${esc(r.poster)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
+        <div><b>${esc(r.title)}</b><span>${esc([r.character, r.role, r.year].filter(Boolean).join(" · "))}</span>
+        ${r.mine ? `<em class="${r.mine === "seen" ? "" : "todo"}">${r.mine === "seen" ? "Lo has visto o empezado" : "En pendientes"}</em>` : ""}</div>
+        ${r.character_image ? `<img src="${esc(r.character_image)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}</button>`);
+      b.onclick = () => openFromAniList(r);
+      $((r.mine ? ".known" : ".other") + " .roles", d).append(b);
+      if (r.mine) $(".known", d).hidden = false;
+    }
+  };
+  add(s.roles);
+  if (!s.roles.length) $(".other .roles", d).append(el('<p class="hint">AniList no tiene más papeles suyos.</p>'));
+  const btn = el('<button class="btn ghost small">Más papeles</button>');
+  btn.hidden = !s.more;
+  btn.onclick = async () => {
+    btn.disabled = true;
+    const r = await api(`/api/staff/${va.id}?page=${pageN + 1}`).catch(() => ({ error: "El servidor no responde" }));
+    if (seq !== drawerSeq) return;
+    btn.disabled = false;
+    if (r.error) { toast(r.error, { spin: false, err: true }); hideToast(4000); return; }
+    pageN++; add(r.roles); btn.hidden = !r.more;
+  };
+  d.append(btn);
+}
+function paintMarkBtn() {
+  const b = $("#markBtn");
+  if (!b || !current) return;
+  const on = !!pendingOf(current);
+  b.classList.toggle("on", on);
+  $("span", b).textContent = on ? "En pendientes" : "Pendiente";
+  b.title = on ? "Quitar de pendientes" : "Apuntar para verlo más adelante";
 }
 
 /* Progreso de la ficha: resumen, botones y estado de cada episodio. */
@@ -343,7 +646,9 @@ function paintProgress() {
     };
     $("input", box).onkeydown = (e) => { if (e.key === "Enter") $('[data-a="upto"]', box).click(); };
     const reset = $('[data-a="reset"]', box);
-    if (reset) reset.onclick = () => { if (confirm("¿Borrar todo lo que has visto de este anime?")) mark("reset"); };
+    if (reset) reset.onclick = async () => {
+      if (await ask({ title: "¿Empezar de cero?", name: a.title, poster: a.poster, text: "Se borra todo lo que tienes marcado como visto.", ok: "Reiniciar" })) mark("reset");
+    };
   }
   const ep = movie ? null : p.next;
   act.innerHTML = "";
@@ -368,10 +673,17 @@ function paintProgress() {
   const pick = el('<button class="btn ghost">Elegir torrent</button>');
   pick.onclick = () => openEpisode(movie ? null : ep || 1);
   act.append(pick);
+  const mb = el(`<button class="btn ghost mark" id="markBtn">${MARK_ICON}<span></span></button>`);
+  mb.onclick = () => togglePending(a);
+  act.append(mb);
+  paintMarkBtn();
   if (!movie) renderEpisodes();
 }
-async function mark(action, ep) {
-  const a = current;
+/* De una en una: marcando varios seguidos, las respuestas no se pisan. */
+let markQueue = Promise.resolve();
+const mark = (action, ep) => (markQueue = markQueue.then(() => doMark(action, ep, current)).catch(() => {}));
+let marking = false; // modo "Marcar vistos": pulsar un episodio lo marca en vez de abrirlo
+async function doMark(action, ep, a) {
   const r = await api("/api/progress", { kitsu_id: a.id, action, ep, title: a.title, poster: a.poster, total: a.episodes || a.aired || null });
   if (r.error) { toast(r.error, { spin: false, err: true }); hideToast(4000); return; }
   if (current?.id !== a.id) return;
@@ -403,10 +715,16 @@ function renderEpisodes() {
   if (!box) {
     box = el(`<section class="section" id="eps"><h2>Episodios</h2>
       <div class="eplegend"><span><i class="lg done">✓</i>Visto</span><span><i class="lg partial"></i>A medias</span><span><i class="lg next"></i>Te toca</span><span><i class="lg"></i>Sin ver</span>
-      <span class="hint">Pulsa un episodio para verlo, elegir torrent o marcarlo.</span></div>
+      <button class="btn ghost small" id="markMode"></button></div>
       <div class="pages"></div><div class="eps"></div><div class="epnum"></div></section>`);
-    $("#rel").before(box);
+    $("#extra").before(box);
   }
+  const mode = $("#markMode", box);
+  mode.textContent = marking ? "Hecho" : "Marcar vistos";
+  mode.title = marking ? "Volver a abrir los episodios al pulsarlos" : "Pulsa los episodios que ya has visto, uno a uno";
+  mode.classList.toggle("on", marking);
+  mode.onclick = () => { marking = !marking; renderEpisodes(); };
+  box.classList.toggle("marking", marking);
   const total = a.episodes || a.aired || 0;
   const pages = $(".pages", box), gridEl = $(".eps", box), extra = $(".epnum", box);
   pages.innerHTML = ""; gridEl.innerHTML = ""; extra.innerHTML = "";
@@ -422,8 +740,10 @@ function renderEpisodes() {
     const st = epState(p, n), v = p.eps?.[String(n)];
     const pct = st === "partial" && v.dur ? Math.round(100 * v.pos / v.dur) : 0;
     const tip = st === "done" ? "visto" : st === "partial" ? `a medias (${clock(v.pos)} de ${clock(v.dur)})` : n === next ? "te toca" : "sin ver";
-    const b = el(`<button class="ep ${st} ${n === next ? "next" : ""}" title="Episodio ${n} · ${tip}">${n}${st === "partial" ? `<u style="width:${pct}%"></u>` : ""}</button>`);
-    b.onclick = () => openEpisode(n);
+    const b = el(`<button class="ep ${st} ${n === next ? "next" : ""}" title="Episodio ${n} · ${tip}">${n}${st === "partial" ? `<u style="width:${pct}%"></u>` : ""}<s title="${st === "done" ? "Marcar como no visto" : "Marcar como visto"}">✓</s></button>`);
+    const toggle = () => { b.classList.toggle("done"); mark(st === "done" ? "unwatched" : "watched", n); };
+    b.onclick = () => marking ? toggle() : openEpisode(n);
+    $("s", b).onclick = (e) => { e.stopPropagation(); toggle(); };
     gridEl.append(b);
   }
   if (!total) gridEl.append(el('<div class="hint">Kitsu no dice cuántos episodios tiene: escribe el número abajo.</div>'));
@@ -597,6 +917,7 @@ async function settingsView() {
     p.append(f);
   };
   sw("wait_subs", "Esperar los subtítulos en español", "MPV se abre en pausa y arranca solo cuando están (traducidos, sincronizados o los del vídeo). Espacio para ver ya.");
+  if (!REMOTE) sw("auto_next", "Siguiente episodio automático", "Al acabar, MPV pasa solo al siguiente en la misma ventana. En los últimos segundos sale una tarjeta: Enter para verlo ya, Esc para quedarte. Mayús+N lo pone en cualquier momento.");
   sw("audio_es", "Audio en español primero", "Pone delante los torrents con doblaje en español (lo saben los de nekoBT) y MPV usa ese audio. Con doblaje no espera a los subtítulos.");
   sw("packs", "Permitir packs", "Temporadas completas (batch) en la elección automática.");
   sw("show_unplayable", "Ver también lo no disponible", "En «Elegir torrent», enseñar lo bloqueado o que no está en caché.");
@@ -917,7 +1238,7 @@ document.addEventListener("visibilitychange", () => {
 /* ---------- PC: panel para conectar el iPad ---------- */
 async function remotePanel() {
   const r = await api("/api/remote/info").catch(() => ({}));
-  const p = el('<div class="panel"><h3>iPad y otros dispositivos de casa</h3></div>');
+  const p = el('<div class="panel"><h3>iPad y otros dispositivos</h3></div>');
   const toggle = async (on) => {
     toast(on ? "Activando y reiniciando MonfiAnime…" : "Desactivando y reiniciando MonfiAnime…");
     await api("/api/remote/enable", { on }).catch(() => {});
@@ -927,7 +1248,7 @@ async function remotePanel() {
     }
   };
   if (!r.enabled) {
-    p.append(el(`<p>Usa MonfiAnime desde el iPad (o el móvil) <b>en tu wifi de casa</b>, como una app: este PC busca, prepara los
+    p.append(el(`<p>Usa MonfiAnime desde el iPad (o el móvil) <b>en la misma red que este PC</b>, como una app: este PC busca, prepara los
       subtítulos y traduce con su gráfica, y el iPad lo ve en <b>VLC</b> (gratis). El PC tiene que estar encendido.</p>`));
     const b = el('<button class="btn primary small"><span>Activar</span></button>');
     b.onclick = () => toggle(true);
@@ -948,9 +1269,30 @@ async function remotePanel() {
     </ol>
     <p class="hint">La primera vez, Windows puede preguntar si dejas a Python usar la red: marca <b>Redes privadas</b> y Permitir.
       Dispositivos conectados: <b>${r.devices}</b>.</p></div></div>`));
+  const hot = (r.others || []).find((x) => x.hotspot);
+  const short = (u) => u.replace(/^http:\/\//, "").replace(/\/$/, "");
+  p.append(el(`<details class="away"><summary>Fuera de casa, con un portátil</summary><div>
+    <p>El portátil hace de servidor igual que el PC: actívalo también en su MonfiAnime. En hoteles, residencias o la uni, la wifi no suele dejar
+      que dos aparatos se vean, así que lo cómodo es que la red la ponga el portátil:</p>
+    <ol><li>En el portátil: <b>Configuración → Red e Internet → Zona con cobertura inalámbrica móvil</b> y actívala.</li>
+      <li>Conecta el iPad a esa wifi y abre <span class="code">${esc(hot ? short(hot.url) : "192.168.137.1:" + r.port)}</span>. Con esa red la dirección
+        es siempre la misma, así que el icono que añadas te vale en cualquier sitio.</li></ol>
+    ${hot ? '<p class="hint">Zona con cobertura activa ahora mismo en este PC ✓</p>' : ""}
+    <p class="hint">El portátil tiene que seguir encendido (con la tapa cerrada se suele dormir). Cada PC guarda su propio «Seguir viendo».</p></div></details>`));
+  if (r.others?.some((x) => !x.hotspot)) p.append(el(`<p class="hint">Si esa dirección no abre, prueba: ${r.others.filter((x) => !x.hotspot).map((x) => esc(short(x.url))).join(" · ")}</p>`));
+  if (r.firewall === false) {
+    const fw = el(`<div class="field"><label>¿El iPad no conecta?<small>Deja pasar por el firewall de Windows solo este puerto y solo desde la misma red. Windows te pedirá permiso.</small></label><div><button class="btn ghost small"><span>Permitir en el firewall</span></button></div></div>`);
+    $("button", fw).onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      const x = await api("/api/remote/firewall", {}).catch(() => ({}));
+      toast(x.ok ? "Listo: el iPad ya puede entrar" : "No se ha puesto la regla", { spin: false, err: !x.ok }); hideToast(4000);
+      settingsView();
+    };
+    p.append(fw);
+  }
   const row = el('<div class="actions"></div>');
   const forget = el('<button class="btn ghost small"><span>Desconectar todos los dispositivos</span></button>');
-  forget.onclick = async () => { if (confirm("¿Desconectar todos? Tendrán que poner el código otra vez.")) { await api("/api/remote/forget", {}); settingsView(); } };
+  forget.onclick = async () => { if (await ask({ title: "¿Desconectar todos los dispositivos?", text: "Tendrán que poner el código otra vez.", ok: "Desconectar" })) { await api("/api/remote/forget", {}); settingsView(); } };
   const off = el('<button class="btn ghost small"><span>Desactivar</span></button>');
   off.onclick = () => toggle(false);
   row.append(forget, off);

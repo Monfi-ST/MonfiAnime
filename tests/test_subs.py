@@ -402,7 +402,7 @@ async def test_manager_picks_english_track_with_dialogue(tmp_path, monkeypatch) 
     ]
     calls = []
 
-    def extract_many(url, outs):
+    def extract_many(url, outs, on_part=None):
         calls.append([i for i, _ in outs])
         for i, out in outs:
             out.write_text(SIGNS_ASS if i == 3 else FULL_ASS, "utf-8")
@@ -426,7 +426,7 @@ async def test_manager_marks_signs_only_release(tmp_path, monkeypatch) -> None:
     ]
     calls = []
 
-    def extract_many(url, outs):
+    def extract_many(url, outs, on_part=None):
         calls.append(len(outs))
         for _, out in outs:
             out.write_text(SIGNS_ASS, "utf-8")

@@ -10,12 +10,13 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app import config
 from app.cache import TTLCache
 
 log = logging.getLogger("monfianime.discover")
 router = APIRouter()
 ANILIST = "https://graphql.anilist.co"
-KITSU = "https://kitsu.io/api/edge"
+KITSU = config.KITSU_API
 _sections = TTLCache(ttl=60 * 60)
 _kitsu_ids = TTLCache(ttl=7 * 24 * 3600, maxsize=4096)
 

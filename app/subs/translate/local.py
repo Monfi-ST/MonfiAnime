@@ -74,9 +74,14 @@ class LocalLLM:
         self.batch = batch
         self.parallel = parallel
         self.on_progress: Callable[[int, int], None] | None = None
+        self.on_part: Callable[[list[str], list[str]], None] | None = None  # (originales, ES)
 
     async def usage(self) -> Usage | None:
         return None  # sin límite
+
+    async def warm(self) -> None:
+        if self.ai.available:
+            await self.ai.warm(self.client)
 
     async def translate(self, lines: list[str], context: str) -> list[str]:
         if not self.ai.available:
@@ -98,6 +103,8 @@ class LocalLLM:
                 async with sem:
                     out = await self._batch(chunk, context, prev)
                 done += len(chunk)
+                if self.on_part:
+                    self.on_part(chunk, out)
                 if self.on_progress:
                     self.on_progress(done, len(lines))
                 return out

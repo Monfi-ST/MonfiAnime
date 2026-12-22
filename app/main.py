@@ -23,7 +23,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
-from app import config, discover, notice, remote, setup, updater, webapp
+from app import config, discover, info, notice, remote, setup, updater, watchlist, webapp
 from app.ai import AIManager
 from app.cache import TTLCache
 from app.debrid.probe import Prober
@@ -929,6 +929,8 @@ async def _translated_body(job: Job) -> AsyncIterator[bytes]:
 app.include_router(webapp.router)
 app.include_router(setup.router)
 app.include_router(discover.router)
+app.include_router(info.router)
+app.include_router(watchlist.router)
 app.include_router(updater.router)
 app.include_router(remote.router)
 

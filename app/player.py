@@ -16,6 +16,7 @@ from app import config
 log = logging.getLogger(__name__)
 
 _ids = itertools.count(1)
+NEXT_SCRIPT = config.ROOT / "mpv" / "monfi-next.lua"
 SPANISH = {"spa", "es", "es-es", "es-419", "esp", "spanish"}
 
 
@@ -99,6 +100,7 @@ class Player:
             f"--force-media-title={title}",
             f"--input-ipc-server={self.pipe}",
             "--force-window=immediate",
+            f"--script={NEXT_SCRIPT}",
         ]
         if paused:  # se reanuda cuando están los subs (o con el espacio)
             args.append("--pause")
@@ -109,6 +111,46 @@ class Player:
         flags = getattr(subprocess, "DETACHED_PROCESS", 0)
         self.proc = subprocess.Popen(args, cwd=str(Path(self.path).parent), creationflags=flags)
         log.info("MPV abierto (PID %d): %s", self.proc.pid, title)
+
+    async def load(
+        self, url: str, title: str, paused: bool = False, start: float | None = None
+    ) -> bool:
+        """Cambia de vídeo en la ventana abierta (siguiente episodio): sin cerrarla ni salir
+        de pantalla completa."""
+        await self.command("set_property", "force-media-title", title)
+        await self.command("set_property", "start", f"{start:.0f}" if start else "none")
+        await self.command("set_property", "pause", paused)
+        res = await self.command("loadfile", url, "replace")
+        if not res or res.get("error") != "success":
+            return False
+        for _ in range(40):  # hasta que las pistas que se consulten sean ya las del nuevo
+            path = await self.command("get_property", "path")
+            if path and path.get("data") == url:
+                # En el último fotograma MPV se vuelve a pausar solo: hay que decirlo otra vez.
+                await self.command("set_property", "pause", paused)
+                log.info("MPV: siguiente vídeo: %s", title)
+                return True
+            await asyncio.sleep(0.25)
+        return False
+
+    async def offer_next(self, ep: int, auto: bool) -> None:
+        """Le dice al script de MPV que el siguiente episodio está listo."""
+        await self.command("script-message", "monfi-next", str(ep), "yes" if auto else "no")
+
+    async def wants_next(self) -> bool:
+        r = await self.command("get_property", "user-data/monfi/next")
+        return bool(r and r.get("data") == "go")
+
+    async def reload_sub(self, path: Path) -> bool:
+        """Vuelve a leer un subtítulo que ha crecido (solo si sigue puesto: no cambia la pista
+        que hayas elegido tú)."""
+        res = await self.command("get_property", "track-list")
+        for t in (res or {}).get("data") or []:
+            name = Path(str(t.get("external-filename") or "")).name
+            if t.get("type") == "sub" and t.get("selected") and name == path.name:
+                r = await self.command("sub-reload", t["id"])
+                return bool(r and r.get("error") == "success")
+        return False
 
     async def add_sub(self, path: Path, label: str, tries: int = 20) -> bool:
         """Añade y selecciona un subtítulo. Reintenta mientras mpv arranca/carga el vídeo."""
@@ -183,9 +225,10 @@ class Player:
         except (TypeError, KeyError, ValueError):
             return None
 
-    async def is_paused(self) -> bool:
+    async def is_paused(self) -> bool | None:
+        """None si MPV aún no contesta (se está abriendo)."""
         r = await self.command("get_property", "pause")
-        return bool(r and r.get("data"))
+        return r.get("data") if r else None
 
     async def resume(self) -> None:
         await self.command("set_property", "pause", False)

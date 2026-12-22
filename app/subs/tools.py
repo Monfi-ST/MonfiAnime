@@ -7,9 +7,11 @@ import logging
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from app import config
+from app.subs import mkvsubs
 from app.subs.animetosho import is_spanish, track_score
 
 log = logging.getLogger(__name__)
@@ -146,8 +148,18 @@ def extract(url: str, index: int, out: Path) -> None:
     extract_many(url, [(index, out)])
 
 
-def extract_many(url: str, outs: list[tuple[int, Path]]) -> None:
-    """Varias pistas en una sola lectura del vídeo (lo caro es leerlo, no cuántas se copian)."""
+def extract_many(
+    url: str, outs: list[tuple[int, Path]], on_part: mkvsubs.OnPart | None = None
+) -> None:
+    """Varias pistas de una vez. Los subs, por el índice del MKV (segundos); si no se puede,
+    con ffmpeg en una sola lectura del vídeo entero."""
+    if url.startswith("http") and all(p.suffix in (".ass", ".srt") for _, p in outs):
+        try:
+            log.info("Subs por el índice del MKV: %s", mkvsubs.extract(url, outs, on_part=on_part))
+            return
+        except (mkvsubs.NoIndex, OSError) as e:
+            log.info("Subs por el índice del MKV: no se puede (%s); uso ffmpeg", e)
+            time.sleep(1.5)  # si ha sido el CDN cortando, que respire
     args = [config.FFMPEG_PATH, "-v", "error", "-y", "-i", url]
     for index, out in outs:
         codec = ["-c", "copy"] if out.suffix in (".ass", ".mka") else ["-c:s", "srt"]

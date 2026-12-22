@@ -236,7 +236,7 @@ class AIManager:
         reciente. Solo la que arrancamos nosotros."""
         if self._had_app and not self.app_open:
             self._had_app = False
-            self.last_used = 0.0  # al cerrar la app no se esperan los minutos de cortesía
+            self.last_used = float("-inf")  # al cerrar la app no se esperan los minutos de cortesía
         if self.proc is None or self.busy or self.app_open:
             return
         if self.proc.poll() is not None:

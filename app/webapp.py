@@ -30,6 +30,7 @@ from app.player import Player
 from app.probe_store import ProbeStatus
 from app.settings import DEFAULTS, Settings, translator_order
 from app.watch import History, resume_at, summary
+from app.watchlist import watchlist
 
 log = logging.getLogger("monfianime.app")
 
@@ -59,7 +60,7 @@ WEB = Path(__file__).parent / "web"
 STATIC = {"app.css": "text/css", "app.js": "text/javascript", "logo.svg": "image/svg+xml",
           "favicon.svg": "image/svg+xml", "icon-180.png": "image/png",
           "icon-512.png": "image/png", "pair.html": "text/html"}  # fmt: skip
-KITSU = "https://kitsu.io/api/edge"
+KITSU = config.KITSU_API
 MAX_UNKNOWN_TRIES = 4  # torrents sin sondear que se prueban antes de rendirse
 
 _ALLOWED_HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}
@@ -103,6 +104,7 @@ class PlayState:
     subs: str = ""  # embedded | sync | translating | translated | none
     job_key: str = ""
     paused: bool = False  # MPV en pausa esperando los subs
+    start: float = 0.0  # segundo en el que empieza (al reanudar)
     started: float = field(default_factory=time.time)
 
 
@@ -230,7 +232,7 @@ async def webmanifest() -> JSONResponse:
     """Para "Añadir a pantalla de inicio": se abre a pantalla completa, como una app."""
     return JSONResponse(
         {"name": "MonfiAnime", "short_name": "MonfiAnime", "start_url": "/",
-         "display": "standalone", "background_color": "#08060d", "theme_color": "#08060d",
+         "display": "standalone", "background_color": "#0f0b16", "theme_color": "#0f0b16",
          "icons": [{"src": "/app/icon-180.png", "sizes": "180x180", "type": "image/png"},
                    {"src": "/app/icon-512.png", "sizes": "512x512", "type": "image/png"}]},
         media_type="application/manifest+json",
@@ -506,6 +508,8 @@ async def api_progress(request: Request) -> JSONResponse:
         e = request.app.state.history.mark(kitsu_id, str(body.get("action", "")), ep, info)
     except ValueError:
         return JSONResponse({"error": "acción desconocida"}, status_code=400)
+    if body.get("action") in ("watched", "upto"):
+        watchlist(request.app).remove(kitsu_id)
     return JSONResponse({"progress": summary(e, info.get("total"))})
 
 
@@ -636,11 +640,12 @@ async def pick_and_resolve(app_, st, kitsu_id: str, ep: int | None, chosen) -> P
         {"id": kitsu_id, "title": title, "ep": ep, "release": it.title,
          "poster": (await _poster_for(app_, kitsu_id)), "total": meta.episode_count},
     )  # fmt: skip
+    watchlist(app_).remove(kitsu_id)  # ya está en "Seguir viendo"
     return Picked(meta, title, ep, it, url, job)
 
 
 async def _play(app_, st: PlayState, kitsu_id: str, ep: int | None, chosen,  # noqa: ANN001
-                from_start: bool = False) -> dict:  # fmt: skip
+                from_start: bool = False, same_window: bool = False) -> dict:  # fmt: skip
     from app import main as core
 
     player: Player = app_.state.player
@@ -655,11 +660,20 @@ async def _play(app_, st: PlayState, kitsu_id: str, ep: int | None, chosen,  # n
     st.paused = bool(job is not None and settings(app_)["wait_subs"] and not it.audio_es)
     hist: History = app_.state.history
     start = None if from_start else resume_at(hist.entry(kitsu_id), ep)
-    await player.play(str(p.url), st.title, paused=st.paused, start=start)
+    st.start = start or 0.0
+    loaded = same_window and player.running and await player.load(
+        str(p.url), st.title, paused=st.paused, start=start
+    )  # fmt: skip
+    if not loaded:
+        if same_window and not player.running:
+            return {"ok": False, "error": "MPV se ha cerrado"}
+        await player.play(str(p.url), st.title, paused=st.paused, start=start)
     if it.audio_es:
         core._spawn(player.select_spanish_audio())
     st.stage, st.text = "playing", "Reproduciendo en MPV"
     core._spawn(track_progress(app_, st, kitsu_id, ep))
+    if ep is not None:
+        core._spawn(watch_next(app_, st, kitsu_id, ep))
     if job is not None:
         st.job_key = job.key
         core._spawn(feed_subs(app_, st, job))
@@ -688,6 +702,30 @@ async def track_progress(app_, st: PlayState, kitsu_id: str, ep: int | None) -> 
                  " (visto)" if done else "")  # fmt: skip
 
 
+async def watch_next(app_, st: PlayState, kitsu_id: str, ep: int) -> None:  # noqa: ANN001
+    """Cuando el siguiente episodio está preparado se lo ofrece a MPV (mpv/monfi-next.lua) y,
+    si lo pide (al acabar o con la tecla), lo pone en la misma ventana."""
+    player: Player = app_.state.player
+    offered = False
+    await asyncio.sleep(3)
+    while player.running and app_.state.play.id == st.id:
+        if not offered and _prefetched.get((kitsu_id, ep + 1)):
+            await player.offer_next(ep + 1, bool(settings(app_)["auto_next"]))
+            offered = True
+        if offered and await player.wants_next():
+            if app_.state.play.id != st.id:
+                return
+            new = PlayState(id=st.id + 1, stage="searching", kitsu_id=kitsu_id, ep=ep + 1)
+            app_.state.play = new
+            res = await _play(app_, new, kitsu_id, ep + 1, None, same_window=True)
+            if not res.get("ok"):
+                new.stage, new.text = "error", res.get("error", "No se pudo reproducir")
+                await player.osd(f"MonfiAnime: {new.text}", 6000)
+            return
+        await asyncio.sleep(NEXT_POLL_S)
+
+
+NEXT_POLL_S = 0.7
 TRACK_POLL_S = 5
 TRACK_SAVE_S = 15
 
@@ -740,7 +778,9 @@ async def prefetch_next(app_, meta, kitsu_id: str, ep: int, infohash: str, job) 
         log.info("App: ep %d preparado (%s %s)", nxt, rel.group, it.infohash[:8])
     except (TimeoutError, DebridError, httpx.HTTPError) as e:
         log.info("App: no pude preparar el ep %d: %s", nxt, e)
-        _prefetched.pop((kitsu_id, nxt), None)
+    finally:
+        if not _prefetched.get((kitsu_id, nxt)):  # aún no ha salido o falló: otro día se reintenta
+            _prefetched.pop((kitsu_id, nxt), None)
 
 
 async def _poster_for(app_, kitsu_id: str) -> str:  # noqa: ANN001
@@ -783,7 +823,7 @@ async def _feed(app_, st: PlayState, job, current) -> None:  # noqa: ANN001
         """Espera mostrando en MPV qué se está preparando (si arrancó en pausa)."""
         end = time.monotonic() + timeout
         while not ev.is_set() and time.monotonic() < end and current():
-            if st.paused and not await player.is_paused():
+            if st.paused and await player.is_paused() is False:
                 st.paused = False  # le diste al espacio: ya no se espera
             if st.paused:
                 await player.osd(f"MonfiAnime: {text()}{hint}", 2500)
@@ -825,7 +865,8 @@ async def _feed(app_, st: PlayState, job, current) -> None:  # noqa: ANN001
         if not job.translate_done.is_set() and not st.paused:
             await asyncio.sleep(4)
             await player.osd(f"MonfiAnime: {text()}", 6000)
-        await waiting(job.translate_done, 1800, text)
+        if await _feed_live(app_, st, job, current, waiting, text):
+            return
         if current() and job.translated:
             st.subs = "translated"
             await player.add_sub(job.translated, "Español (IA)")
@@ -833,6 +874,57 @@ async def _feed(app_, st: PlayState, job, current) -> None:  # noqa: ANN001
             return
     if current():
         st.subs = "none"
+
+
+LIVE_LEAD_S = 150  # con esto por delante ya se puede empezar (se traduce mucho más rápido)
+
+
+async def _feed_live(app_, st: PlayState, job, current, waiting, text) -> bool:  # noqa: ANN001
+    """Traducción por partes: en cuanto están los primeros minutos se empieza a ver, y el
+    resto se va añadiendo por detrás. False si no hizo falta (o no hay nada que poner)."""
+    tr = app_.state.subs.translation
+    player: Player = app_.state.player
+    end = time.monotonic() + 1800
+    ready = asyncio.Event()
+
+    def live() -> tuple | None:
+        return tr.live.get(job.key)
+
+    async def watch() -> None:
+        try:
+            while not job.translate_done.is_set() and current():
+                if (lv := live()) and lv[1] >= st.start + LIVE_LEAD_S:
+                    break
+                await _wait(job.translate_done, 0.5)
+        finally:
+            ready.set()
+
+    task = asyncio.create_task(watch())
+    await waiting(ready, 1800, text)
+    task.cancel()
+    lv = live()
+    if job.translate_done.is_set() or lv is None or not current():
+        return False
+    path, shown = lv
+    if not await player.add_sub(path, "Español (IA)"):
+        return False
+    if st.paused:
+        st.paused = False
+        await player.resume()
+    while not job.translate_done.is_set() and current() and time.monotonic() < end:
+        await _wait(job.translate_done, 6)
+        if (lv := live()) and lv[1] > shown and not job.translate_done.is_set():
+            shown = lv[1]
+            await player.reload_sub(path)
+    if current() and job.translated:
+        try:
+            path.write_bytes(job.translated.read_bytes())
+            await player.reload_sub(path)
+        except OSError as e:
+            log.info("Subs %s: no pude completar la traducción en MPV: %s", job.key, e)
+        st.subs = "translated"
+        tr.live.pop(job.key, None)
+    return True
 
 
 # --- IA: encendida mientras la app está abierta -------------------------------------

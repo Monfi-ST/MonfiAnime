@@ -435,7 +435,7 @@ async def test_feed_subs_resumes_mpv_when_translation_is_ready(tmp_path) -> None
     job.searched.set()
     subs = SimpleNamespace(
         offers_embedded=lambda j: False, offers_translation=lambda j: True,
-        translation=SimpleNamespace(progress={"k": (5, 10)}),
+        translation=SimpleNamespace(progress={"k": (5, 10)}, live={}),
     )  # fmt: skip
     st = webapp.PlayState(id=1, paused=True)
     app_ = SimpleNamespace(state=SimpleNamespace(subs=subs, player=FakePlayer(), play=st))
@@ -464,3 +464,89 @@ def test_play_order_spanish_audio_first() -> None:
     got = lambda prefs: [it.infohash[0] for _, it, _ in webapp.play_order(R(p, st), prefs)]  # noqa: E731
     assert got({}) == ["a", "d"]
     assert got({"audio_es": True}) == ["d", "a"]
+
+
+async def test_live_translation_starts_early_and_completes(tmp_path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    calls: list = []
+
+    class FakePlayer:
+        async def osd(self, text, ms=0):  # noqa: ANN001, ARG002
+            pass
+
+        async def is_paused(self) -> bool:
+            return True
+
+        async def resume(self) -> None:
+            calls.append("resume")
+
+        async def add_sub(self, path, label):  # noqa: ANN001, ARG002
+            calls.append(("add", path.read_text()))
+            return True
+
+        async def reload_sub(self, path) -> bool:  # noqa: ANN001
+            calls.append(("reload", path.read_text()))
+            return True
+
+    live, full = tmp_path / "live.srt", tmp_path / "full.srt"
+    live.write_text("medio")
+    full.write_text("entero")
+    job = SimpleNamespace(key="k", searched=asyncio.Event(), translate_done=asyncio.Event(),
+                          candidates=[], translated=None)  # fmt: skip
+    job.searched.set()
+    tr = SimpleNamespace(progress={}, live={"k": (live, 100.0)})
+    subs = SimpleNamespace(
+        offers_embedded=lambda j: False, offers_translation=lambda j: True, translation=tr
+    )
+    st = webapp.PlayState(id=1, paused=True, start=60)
+    app_ = SimpleNamespace(state=SimpleNamespace(subs=subs, player=FakePlayer(), play=st))
+
+    async def progress() -> None:
+        await asyncio.sleep(0.7)
+        assert calls == []  # reanudas en el 1:00 y solo llega al 1:40: aún no
+        tr.live["k"] = (live, 400.0)
+        await asyncio.sleep(1)
+        assert calls == [("add", "medio"), "resume"]
+        job.translated = full
+        job.translate_done.set()
+
+    await asyncio.gather(webapp.feed_subs(app_, st, job), progress())
+    assert calls[-1] == ("reload", "entero")
+    assert st.subs == "translated"
+
+
+async def test_watch_next_plays_in_same_window(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    class FakePlayer:
+        running = True
+        offered = None
+
+        async def offer_next(self, ep, auto):  # noqa: ANN001
+            self.offered = (ep, auto)
+
+        async def wants_next(self) -> bool:
+            return self.offered is not None
+
+    async def nosleep(s) -> None:  # noqa: ANN001, ARG001
+        return None
+
+    played = []
+
+    async def play(app_, st, kid, ep, chosen, from_start=False, same_window=False):  # noqa: ANN001
+        played.append((st.id, kid, ep, same_window))
+        return {"ok": True}
+
+    monkeypatch.setattr(webapp, "_play", play)
+    monkeypatch.setattr(webapp.asyncio, "sleep", nosleep)
+    monkeypatch.setitem(webapp._prefetched, ("9", 3), "h" * 40)
+    player, st = FakePlayer(), webapp.PlayState(id=4)
+    prefs = webapp.Settings()
+    prefs.data["auto_next"] = False
+    app_ = SimpleNamespace(state=SimpleNamespace(player=player, play=st, settings=prefs))
+    await webapp.watch_next(app_, st, "9", 2)
+    assert player.offered == (3, False)
+    assert played == [(5, "9", 3, True)]
+    assert app_.state.play.id == 5

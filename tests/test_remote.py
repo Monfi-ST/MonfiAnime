@@ -122,3 +122,16 @@ def test_rplay_prepares_vlc_link(monkeypatch, tmp_path) -> None:
         assert (
             c.get(R + f"/rv/{token}", follow_redirects=False).headers["location"].endswith("v.mkv")
         )
+
+
+def test_other_ips_keeps_hotspot_and_skips_virtual(monkeypatch) -> None:
+    ips = ["192.168.1.5", "192.168.137.1", "172.28.0.1", "172.20.10.3", "192.168.56.1", "8.8.8.8"]
+    monkeypatch.setattr(remote.socket, "getaddrinfo",
+                        lambda *a: [(0, 0, 0, "", (ip, 0)) for ip in ips])  # fmt: skip
+    assert remote.other_ips("192.168.1.5") == ["192.168.137.1", "172.20.10.3"]
+
+
+def test_firewall_rule_is_narrow() -> None:
+    args = remote.firewall_args()
+    assert "remoteip=localsubnet" in args and "protocol=TCP" in args
+    assert f"localport={remote.config.REMOTE_PORT}" in args

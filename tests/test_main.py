@@ -22,7 +22,7 @@ KITSU = {
 
 
 def _handler(req: httpx.Request) -> httpx.Response:
-    if req.url.host == "kitsu.io":
+    if req.url.host in ("kitsu.io", "kitsu.app"):
         if "filter[text]" in req.url.params:  # búsqueda de la franquicia
             return httpx.Response(200, json={"data": []})
         return httpx.Response(200, json=KITSU)

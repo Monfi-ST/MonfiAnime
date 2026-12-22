@@ -164,9 +164,17 @@ class SubText:
         return cls("srt", [], entries)
 
     def unique_bodies(self) -> list[str]:
-        return list(dict.fromkeys(e.seg.body for e in self.entries if e.seg))
+        """En orden de aparición en pantalla: lo primero que se ve, lo primero que se traduce."""
+        timed = sorted((e for e in self.entries if e.seg), key=lambda e: e.start)
+        return list(dict.fromkeys(e.seg.body for e in timed))
+
+    def covered_until(self, translations: dict[str, str]) -> float:
+        """Segundo hasta el que está todo traducido (inf = entero)."""
+        left = [e.start for e in self.entries if e.seg and e.seg.body not in translations]
+        return min(left, default=float("inf"))
 
     def apply(self, translations: dict[str, str]) -> None:
+        self.bad_marks = 0
         for e in self.entries:
             if e.seg and (xml := translations.get(e.seg.body)) is not None:
                 text, ok = restore(e.seg, xml)

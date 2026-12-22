@@ -33,6 +33,11 @@ class TranslationService:
         self.warn_pct = config.TRANSLATE_WARN_PCT if warn_pct is None else warn_pct
         self.usage: Usage | None = None  # del primer backend con límite (DeepL)
         self.progress: dict[str, tuple[int, int]] = {}  # carpeta → (hechas, total)
+        # Traducción a medias que ya se puede ir viendo: carpeta → (fichero, segundo hasta el
+        # que está traducido). Lo de después va en inglés hasta que se completa.
+        self.live: dict[str, tuple[Path, float]] = {}
+        # Líneas ya traducidas de un trabajo en curso (lo que se adelantó mientras se leía).
+        self.memo: dict[str, dict[str, str]] = {}
         self._warned = False
         self._lock = asyncio.Lock()  # una traducción a la vez
 
@@ -71,6 +76,12 @@ class TranslationService:
                 return p
         hits = sorted(out_dir.glob("translated.*.srt")) if out_dir.exists() else []
         return next((p for p in hits if not p.name.startswith("tmp")), None)
+
+    def warm(self) -> None:
+        """Enciende ya la IA local si es la que va a traducir (tarda ~15 s en cargar)."""
+        t = self.translator
+        if t is not None and hasattr(t, "warm"):
+            self._warming = asyncio.ensure_future(t.warm())
 
     async def refresh(self) -> Usage | None:
         t = self.limited or (self.translator if len(self.translators) == 1 else None)
@@ -114,15 +125,41 @@ class TranslationService:
                 log.info("Traducción %s: la referencia no tiene texto que traducir", out_dir.name)
                 return None
             estimate = sum(len(MARK.sub("", x)) for x in uniq)
-            for t in self.translators:
-                got = await self._try(t, uniq, out_dir, context, estimate)
-                if got is not None:
-                    return self._write(sub, uniq, got, out_dir, t.name)
-            return None
+            have = self.memo.setdefault(out_dir.name, {})
+            try:
+                for t in self.translators:
+                    todo = [x for x in uniq if x not in have]
+                    got = await self._try(t, todo, out_dir, context, estimate, sub)
+                    if got is not None:
+                        have.update(zip(todo, got, strict=True))
+                        return self._write(sub, uniq, [have[x] for x in uniq], out_dir, t.name)
+                return None
+            finally:
+                self.memo.pop(out_dir.name, None)
+
+    async def translate_part(self, text: str, until: float, out_dir: Path, context: str) -> None:
+        """Adelanta la traducción de lo que ya se ha leído del vídeo (hasta el segundo
+        `until`). Solo con la IA local: con DeepL no hay prisa y cada llamada cuesta."""
+        t = self.translator
+        if t is None or not hasattr(t, "on_part"):
+            return
+        async with self._lock:
+            sub = SubText.parse(text)
+            have = self.memo.setdefault(out_dir.name, {})
+            todo = [x for x in sub.unique_bodies() if x not in have]
+            if not todo:
+                return
+            t.on_progress = None
+            t.on_part = self._live_writer(out_dir.name, sub, out_dir, until)
+            try:
+                await t.translate(todo, context)
+            except (TranslateError, httpx.HTTPError) as e:
+                log.info("Traducción %s: no se pudo adelantar: %s", out_dir.name, e)
 
     async def _try(
-        self, t: Translator, uniq: list[str], out_dir: Path, context: str, estimate: int
-    ) -> list[str] | None:
+        self, t: Translator, uniq: list[str], out_dir: Path, context: str, estimate: int,
+        sub: SubText,
+    ) -> list[str] | None:  # fmt: skip
         limited = t is self.limited or len(self.translators) == 1
         before = await self.refresh() if limited else None
         if before and before.left is not None and before.left < estimate * MARGIN:
@@ -132,18 +169,24 @@ class TranslationService:
             )  # fmt: skip
             return None
         key = out_dir.name
-        self.progress[key] = (0, len(uniq))
+        early = len(self.memo.get(key, {}))
+        self.progress[key] = (early, early + len(uniq))
         if hasattr(t, "on_progress"):
-            t.on_progress = lambda done, total: self.progress.__setitem__(key, (done, total))
+            t.on_progress = lambda done, total: self.progress.__setitem__(
+                key, (early + done, early + total)
+            )
+        if hasattr(t, "on_part"):
+            t.on_part = self._live_writer(key, sub, out_dir)
         t0 = time.monotonic()
         try:
-            got = await t.translate(uniq, context)
+            got = await t.translate(uniq, context) if uniq else []
         except (TranslateError, httpx.HTTPError) as e:
             log.warning("Traducción %s: %s falló: %s", out_dir.name, t.name, e)
             return None
         finally:
             self.progress.pop(key, None)
-        log.info("Traducción %s: %s en %.0f s", key, t.name, time.monotonic() - t0)
+        log.info("Traducción %s: %s en %.0f s%s", key, t.name, time.monotonic() - t0,
+                 f" ({early} líneas adelantadas)" if early else "")  # fmt: skip
         if len(got) != len(uniq):
             log.warning("Traducción %s: %d líneas de %d", out_dir.name, len(got), len(uniq))
             return None
@@ -155,6 +198,29 @@ class TranslationService:
                 out_dir.name, t.name, estimate, spent, after.left if after else "?",
             )  # fmt: skip
         return got
+
+    def _live_writer(  # noqa: ANN202
+        self, key: str, sub: SubText, out_dir: Path, cap: float = float("inf")
+    ):
+        have = self.memo.setdefault(key, {})
+        path = out_dir / "live.srt"
+
+        def part(src: list[str], got: list[str]) -> None:
+            have.update(zip(src, got, strict=True))
+            until = min(cap, sub.covered_until(have))
+            if until <= self.live.get(key, (path, 0.0))[1]:
+                return  # falta un lote anterior: nada nuevo que enseñar
+            sub.apply(have)
+            tmp = out_dir / "tmp.live.srt"
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(sub.to_srt(), encoding="utf-8", newline="")
+                tmp.replace(path)
+            except OSError:  # MPV lo está leyendo justo ahora: en el siguiente lote
+                return
+            self.live[key] = (path, until)
+
+        return part
 
     def _write(
         self, sub: SubText, uniq: list[str], got: list[str], out_dir: Path, name: str

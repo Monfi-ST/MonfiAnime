@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import lzma
+import time
 from pathlib import PurePosixPath
 
 import httpx
@@ -20,6 +21,8 @@ log = logging.getLogger(__name__)
 
 FEED = "https://feed.animetosho.org/json"
 ATTACH = "https://storage.animetosho.org/attach/{:08x}/file.xz"
+DOWN_S = 6 * 3600
+_down_until = 0.0
 _TEXT_CODECS = {"ASS": ".ass", "SSA": ".ass", "SRT": ".srt", "SUBRIP": ".srt"}
 
 
@@ -36,7 +39,14 @@ def is_spanish(lang: str | None, name: str | None) -> bool:
 
 async def file_tracks(client: httpx.AsyncClient, infohash: str, filename: str) -> list[dict] | None:
     """Pistas (`attachments`) del fichero que se reproduce; None si AnimeTosho no lo tiene."""
-    r = await client.get(FEED, params={"show": "torrent", "btih": infohash}, timeout=10)
+    global _down_until
+    if time.monotonic() < _down_until:
+        return None
+    try:
+        r = await client.get(FEED, params={"show": "torrent", "btih": infohash}, timeout=5)
+    except httpx.TransportError:  # dic 2026: el dominio ya no resuelve; no insistir
+        _down_until = time.monotonic() + DOWN_S
+        raise
     if r.status_code == 404:
         return None
     r.raise_for_status()

@@ -22,6 +22,7 @@ import logging
 import os
 import secrets
 import socket
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,7 @@ VLC_STORE = "https://apps.apple.com/app/vlc-media-player/id650377962"
 
 # Lo que el iPad no puede pedir (aunque esté emparejado).
 BLOCKED = ("/api/setup", "/api/update", "/api/restart", "/api/ai/", "/api/remote/info",
-           "/api/remote/enable", "/api/remote/forget")  # fmt: skip
+           "/api/remote/enable", "/api/remote/forget", "/api/remote/firewall")  # fmt: skip
 BLOCKED_EXACT = {"/api/play", "/api/status"}  # MPV del PC
 
 
@@ -360,6 +361,68 @@ def lan_ip() -> str | None:
     return ip if ipaddress.ip_address(ip).is_private else None
 
 
+HOTSPOT_IP = "192.168.137.1"  # la "zona con cobertura" de Windows usa siempre esta
+
+
+def other_ips(main: str | None) -> list[str]:
+    """Las demás IPs del PC por las que puede entrar un dispositivo (sin las de máquinas
+    virtuales). La de la zona con cobertura de Windows, primero."""
+    try:
+        found = {x[4][0] for x in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+    except OSError:
+        return []
+    ok = [
+        ip
+        for ip in found - {main}
+        if ipaddress.ip_address(ip).is_private
+        and not ip.startswith(("127.", "169.254.", "192.168.56."))
+        and (not ip.startswith("172.") or ip.startswith("172.20.10."))  # 172.20.10 = iPhone/iPad
+    ]
+    return sorted(ok, key=lambda ip: (ip != HOTSPOT_IP, ip))
+
+
+RULE = "MonfiAnime (iPad)"
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def firewall_open() -> bool | None:
+    """¿Está la regla del firewall? None si no es Windows."""
+    if os.name != "nt":
+        return None
+    p = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={RULE}"],
+                       capture_output=True, creationflags=_NO_WINDOW, check=False)  # fmt: skip
+    return p.returncode == 0
+
+
+def firewall_args() -> list[str]:
+    """Solo este puerto y solo desde la misma red; en cualquier tipo de red, porque fuera de
+    casa Windows las marca como públicas."""
+    return ["advfirewall", "firewall", "add", "rule", f'name="{RULE}"', "dir=in", "action=allow",
+            "protocol=TCP", f"localport={config.REMOTE_PORT}", "remoteip=localsubnet",
+            "profile=any"]  # fmt: skip
+
+
+@router.post("/api/remote/firewall")
+async def firewall(request: Request) -> JSONResponse:
+    """Añade la regla; Windows pide confirmación de administrador al usuario."""
+    from app.webapp import check_request
+
+    if (why := check_request(request, need_token=True)) is not None:
+        return JSONResponse({"error": f"no permitido ({why})"}, status_code=403)
+    if os.name != "nt":
+        return JSONResponse({"error": "solo en Windows"}, status_code=400)
+    if not await asyncio.to_thread(firewall_open):
+        cmd = "Start-Process netsh -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '{}'"
+        await asyncio.to_thread(
+            subprocess.run,
+            ["powershell", "-NoProfile", "-Command", cmd.format(" ".join(firewall_args()))],
+            capture_output=True, creationflags=_NO_WINDOW, check=False, timeout=120,
+        )  # fmt: skip
+    ok = await asyncio.to_thread(firewall_open)
+    log.info("Regla del firewall: %s", "puesta" if ok else "no se ha puesto")
+    return JSONResponse({"ok": bool(ok)})
+
+
 def qr_svg(text: str) -> str | None:
     try:
         import segno
@@ -375,8 +438,16 @@ async def info(request: Request) -> JSONResponse:
     if (why := check_request(request, need_token=False)) is not None:
         return JSONResponse({"error": f"no permitido ({why})"}, status_code=403)
     ip = lan_ip()
+    others = other_ips(ip)
+    if ip is None and others:
+        ip = others.pop(0)
     out: dict = {"enabled": config.REMOTE, "port": config.REMOTE_PORT, "ip": ip,
                  "devices": len(devices.load())}  # fmt: skip
+    if config.REMOTE:
+        out["firewall"] = await asyncio.to_thread(firewall_open)
+        out["others"] = [
+            {"url": f"http://{x}:{config.REMOTE_PORT}/", "hotspot": x == HOTSPOT_IP} for x in others
+        ]
     if config.REMOTE and ip:
         c = pair_code()
         url = f"http://{ip}:{config.REMOTE_PORT}/"

@@ -14,7 +14,7 @@ robocopy $Root $Out /E @X /XD .venv data logs tools .git __pycache__ .pytest_cac
 
 $portable = Join-Path $Out 'portable'
 New-Item -ItemType Directory -Force (Join-Path $portable 'data') | Out-Null
-foreach ($f in 'settings.json', 'history.json') {
+foreach ($f in 'settings.json', 'history.json', 'watchlist.json') {
     $p = Join-Path $Root "data\$f"
     if (Test-Path $p) { Copy-Item $p (Join-Path $portable 'data') }
 }
