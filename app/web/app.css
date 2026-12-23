@@ -765,3 +765,8 @@ input:focus{border-color:var(--p)}
 .qopts{grid-template-columns:1fr}.qopts.pics{grid-template-columns:1fr 1fr}.qlist{grid-template-columns:repeat(3,1fr)}.daily{padding:26px 22px}.pairs .pic img{width:48px}.pairs .pic span{font-size:14px;padding:4px 8px}.qopts.pairs{gap:10px}
 .quiz .rsound input{display:none}}
 @media (prefers-reduced-motion:reduce){.sc{opacity:1;transform:none}.wave i{height:55%}}
+.webcard{display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-top:34px;padding:24px 28px;border-radius:18px;background:linear-gradient(115deg,rgba(111,75,181,.55),rgba(111,75,181,.16))}
+.webcard h2{margin:0}
+.webcard p{margin:6px 0 0;max-width:60ch;color:var(--muted)}
+.webcard .actions{margin:0}
+.webcard a.btn{text-decoration:none}

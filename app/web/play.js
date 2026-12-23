@@ -64,7 +64,20 @@ async function retoView() {
   };
   $(".games", sec).append(tile("todo", "Mezcla de todo", "Un poco de cada, sin parar", '<svg viewBox="0 0 24 24"><path d="M16 4h5v5h-2V7.400l-4.6 4.600L19 16.600V15h2v5h-5v-2h1.600L13 13.4 7.4 19H3v-2h3.600l5-5-5-5H3V5h4.400L13 10.6 17.6 6H16z"/></svg>'),
     ...Object.entries(GAMES).map(([k, [name, text]]) => tile(k, name, text, icon(k))));
-  view.append(top, sec);
+  view.append(top, sec, webCard());
+}
+
+/* Más juegos fuera de la app. «Copiar mi lista» la deja lista para pegarla allí. */
+const WEB_URL = "https://higherloweranime.com/es/";
+function webCard() {
+  const c = el(`<section class="section webcard"><div><h2>Más juegos en la web</h2><p>Anime misterioso, cuatro grupos, batallas y retos iguales para todos. Se puede jugar con tu lista.</p></div>
+    <div class="actions"><a class="btn primary small" href="${WEB_URL}" target="_blank" rel="noopener noreferrer"><span>Abrir higherloweranime.com</span></a><button class="btn ghost small"><span>Copiar mi lista</span></button></div></section>`);
+  $("button", c).onclick = async () => {
+    const { items } = await api("/api/library");
+    if (!items.length) { toast("Todavía no tienes vistos", { spin: false }); hideToast(2500); return; }
+    copyText(items.map((x) => x.title + (x.score != null ? " - " + x.score : "")).join("\n"), "Lista copiada. En la web: «Añade tu lista» → «Pegar una lista»");
+  };
+  return c;
 }
 
 /* Una partida: la del día (10 preguntas) o suelta (hasta tres fallos). */
