@@ -4,7 +4,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(ROOT / ".env", encoding="utf-8-sig")  # tolera el BOM de PowerShell
+# `override`: el supervisor también carga el .env y el servidor hereda sus variables; sin él,
+# una clave cambiada en el asistente no valía hasta reiniciar el PC. utf-8-sig: BOM de PowerShell.
+load_dotenv(ROOT / ".env", encoding="utf-8-sig", override=True)
 
 RD_TOKEN = os.getenv("RD_TOKEN", "").strip()
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:7000").rstrip("/")

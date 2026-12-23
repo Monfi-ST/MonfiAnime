@@ -211,11 +211,11 @@ class RealDebrid:
         llamante decida si borrarlos). Lanza NotCached, Blocked, Dead, Unavailable o RDBusy.
 
         Si unrestrict da el error 19 dos veces, se borra ese torrent de la cuenta y se vuelve
-        a añadir (RD regenera los enlaces), todo dentro de `timeout`."""
+        a añadir (RD regenera los enlaces). `timeout` cuenta desde que el torrent está en la
+        cuenta: la cola del límite de addMagnet no gasta tiempo (daba falsos "no en caché")."""
         infohash = infohash.lower()
-        deadline = time.monotonic() + timeout
         try:
-            return await self._obtain_once(infohash, ep, season, deadline, created, fresh)
+            return await self._obtain_once(infohash, ep, season, timeout, created, fresh)
         except HosterUnavailable as e:
             log.info("hoster_unavailable persistente: regenero el torrent %s", e.torrent_id)
             if e.torrent_id:
@@ -223,7 +223,7 @@ class RealDebrid:
                 if e.torrent_id in created:
                     created.remove(e.torrent_id)
         try:
-            return await self._obtain_once(infohash, ep, season, deadline, created, fresh=True)
+            return await self._obtain_once(infohash, ep, season, timeout, created, fresh=True)
         except HosterUnavailable as e:
             raise Unavailable(
                 f"Real-Debrid: servidor no disponible (código 19): {e}", ERR_HOSTER_UNAVAILABLE
@@ -234,7 +234,7 @@ class RealDebrid:
         infohash: str,
         ep: int | None,
         season: int | None,
-        deadline: float,
+        timeout: float,
         created: list[str],
         fresh: bool,
     ) -> str:
@@ -258,6 +258,7 @@ class RealDebrid:
             torrent_id = await self.add_magnet(infohash)
             created.append(torrent_id)
         selected = False
+        deadline = time.monotonic() + timeout
 
         while True:
             info = await self.info(torrent_id)

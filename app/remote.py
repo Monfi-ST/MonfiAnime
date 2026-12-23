@@ -32,6 +32,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from app import config
+from app.errors import plain
 
 log = logging.getLogger("monfianime.remote")
 router = APIRouter()
@@ -45,7 +46,7 @@ VLC_STORE = "https://apps.apple.com/app/vlc-media-player/id650377962"
 # Lo que el iPad no puede pedir (aunque esté emparejado).
 BLOCKED = ("/api/sync", "/api/setup", "/api/update", "/api/restart", "/api/ai/", "/api/remote/info",
            "/api/remote/enable", "/api/remote/forget", "/api/remote/firewall")  # fmt: skip
-BLOCKED_EXACT = {"/api/play", "/api/status"}  # MPV del PC
+BLOCKED_EXACT = {"/api/play", "/api/status", "/api/report"}  # MPV del PC
 
 
 def is_remote(request: Request) -> bool:
@@ -265,13 +266,15 @@ async def _run(app_, rs: RemotePlay, host: str, chosen, from_start: bool) -> Non
     from app.watch import resume_at
 
     try:
-        p = await webapp.pick_and_resolve(app_, rs, rs.kitsu_id, rs.ep, chosen)
+        p = await webapp.pick_and_resolve(
+            app_, rs, rs.kitsu_id, rs.ep, chosen, lambda: _rstate(app_).id == rs.id
+        )
     except webapp.PlayError as e:
         rs.stage, rs.text = "error", str(e)
         return
     except Exception as e:
         log.exception("iPad: no se pudo preparar")
-        rs.stage, rs.text = "error", f"No se pudo preparar: {e}"
+        rs.stage, rs.text = "error", plain(e)
         return
     if app_.state.rplay is not rs:
         return
@@ -306,7 +309,7 @@ async def rplay(request: Request) -> JSONResponse:
         return JSONResponse({"error": "falta kitsu_id"}, status_code=400)
     old = _rstate(request.app)
     old.skip.set()
-    rs = RemotePlay(id=old.id + 1, stage="searching", text="Buscando en Nyaa, nekoBT y Torrentio…",
+    rs = RemotePlay(id=old.id + 1, stage="searching", text="Buscando el episodio…",
                     kitsu_id=kitsu_id, ep=int(ep) if ep not in (None, "") else None)  # fmt: skip
     request.app.state.rplay = rs
     host = request.headers.get("host", f"127.0.0.1:{config.REMOTE_PORT}")

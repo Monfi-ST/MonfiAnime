@@ -25,6 +25,8 @@ TTL = {
     ProbeStatus.BLOCKED: 30 * 24 * HOUR,
     ProbeStatus.DEAD: 30 * 24 * HOUR,
 }
+NO_EPISODE = "No encuentro el episodio"
+NO_EPISODE_TTL = 2 * HOUR
 HISTORY_DAYS = 180
 
 
@@ -93,10 +95,12 @@ class ProbeStore:
         return [(h, a, g, s, ProbeStatus(st)) for h, a, g, s, st in rows]
 
     def set(self, infohash: str, status: ProbeStatus, detail: str = "") -> None:
-        now = self.clock()
+        now, ttl = self.clock(), TTL[status]
+        if status == ProbeStatus.DEAD and NO_EPISODE in detail:
+            ttl = NO_EPISODE_TTL  # el torrent está bien: solo le falta ese episodio
         self.db.execute(
             "INSERT OR REPLACE INTO probes VALUES (?, ?, ?, ?, ?)",
-            (infohash.lower(), status.value, now, now + TTL[status], detail[:500]),
+            (infohash.lower(), status.value, now, now + ttl, detail[:500]),
         )
 
     def get(self, infohash: str) -> ProbeStatus | None:

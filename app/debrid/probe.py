@@ -9,6 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
+from app.debrid.ratelimit import RateLimiter
 from app.debrid.realdebrid import (
     Blocked,
     Dead,
@@ -24,9 +25,8 @@ log = logging.getLogger(__name__)
 
 Inspect = Callable[[str, str], Awaitable[None]]  # (infohash, enlace directo)
 
-# Los cacheados pasan a "downloaded" casi al instante tras selectFiles; el margen extra cubre
-# el reintento y la regeneración ante el error 19.
-PROBE_TIMEOUT = 8.0
+# Los cacheados pasan a "downloaded" en ~3 s (p90 4,2, medido); lo que no, no lo está ni a los 8.
+PROBE_TIMEOUT = 5.0
 
 
 async def probe(
@@ -98,9 +98,11 @@ class Prober:
         target_cached: int = 5,
         max_probes: int = 40,
         inspect: Inspect | None = None,
+        pace: RateLimiter | None = None,
     ) -> None:
         self.rd = rd
         self.inspect = inspect
+        self.pace = pace  # deja parte del cupo de addMagnet para lo que se está esperando
         self.store = store
         self.concurrency = concurrency
         self.target_cached = target_cached
@@ -207,6 +209,8 @@ class Prober:
     ) -> ProbeStatus | None:
         """Sondea y guarda; si RD está ocupado, pausa y reintenta.
         None = error inesperado o campaña cancelada mientras esperaba."""
+        if self.pace is not None:
+            await self.pace.acquire()
         while True:
             if c is not None and self._cancelled(c):
                 return None

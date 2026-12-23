@@ -120,6 +120,53 @@ _airing = TTLCache(ttl=20 * 60, maxsize=256)
 _IDS_PATH = config.DATA_DIR / "anilist_ids.json"  # kitsu → anilist (no cambia nunca)
 
 
+async def kitsu_to_anilist(client: httpx.AsyncClient, ids: list[str]) -> dict[str, int]:
+    """Ids de AniList de muchos animes de Kitsu, de 20 en 20."""
+    out: dict[str, int] = {}
+
+    async def chunk(part: list[str]) -> None:
+        params = {"filter[id]": ",".join(part), "include": "mappings", "page[limit]": 20,
+                  "fields[anime]": "mappings"}  # fmt: skip
+        try:
+            r = await client.get(f"{KITSU}/anime", params=params, timeout=15)
+            r.raise_for_status()
+            j = r.json()
+            maps = {m["id"]: m.get("attributes") or {} for m in j.get("included", [])}
+            for e in j.get("data", []):
+                rel = ((e.get("relationships") or {}).get("mappings") or {}).get("data") or []
+                for m in (maps.get(x["id"], {}) for x in rel):
+                    if m.get("externalSite") == "anilist/anime" and m["externalId"].isdigit():
+                        out[e["id"]] = int(m["externalId"])
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as e:
+            log.info("Mapeo de Kitsu: %s", e)
+
+    await asyncio.gather(*(chunk(ids[i : i + 20]) for i in range(0, len(ids), 20)))
+    return out
+
+
+async def anilist_to_kitsu(client: httpx.AsyncClient, ids: list[int]) -> dict[int, dict]:
+    """Fichas de Kitsu ({id, attributes}) de muchos animes de AniList."""
+    out: dict[int, dict] = {}
+
+    async def chunk(part: list[int]) -> None:
+        params = {"filter[externalSite]": "anilist/anime", "include": "item", "page[limit]": 20,
+                  "filter[externalId]": ",".join(map(str, part))}  # fmt: skip
+        try:
+            r = await client.get(f"{KITSU}/mappings", params=params, timeout=15)
+            r.raise_for_status()
+            j = r.json()
+            items = {x["id"]: x for x in j.get("included", []) if x.get("type") == "anime"}
+            for m in j.get("data", []):
+                item = ((m.get("relationships") or {}).get("item") or {}).get("data") or {}
+                if item.get("id") in items:
+                    out[int(m["attributes"]["externalId"])] = items[item["id"]]
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as e:
+            log.info("Mapeo de AniList: %s", e)
+
+    await asyncio.gather(*(chunk(ids[i : i + 20]) for i in range(0, len(ids), 20)))
+    return out
+
+
 async def _known_ids(client: httpx.AsyncClient, entries: dict[str, int | None]) -> dict[str, int]:
     """Ids de AniList de esos animes; los que faltan se piden a Kitsu una sola vez."""
     try:
@@ -128,6 +175,9 @@ async def _known_ids(client: httpx.AsyncClient, entries: dict[str, int | None]) 
         saved = {}
     out = {k: v or saved.get(k) for k, v in entries.items()}
     missing = [k for k, v in out.items() if not v]
+    if missing:
+        out |= await kitsu_to_anilist(client, missing)
+        missing = [k for k in missing if not out.get(k)]
     if missing:
         sem = asyncio.Semaphore(4)
 

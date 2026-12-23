@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -325,6 +326,28 @@ _SEASONISH = re.compile(r"^(?:\d+|\d+(?:st|nd|rd|th)|s\d+)$")
 
 def title_tokens(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", text.lower())
+
+
+def _fold(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def has_title(raw: str, bases: list[str]) -> bool:
+    """¿El nombre lleva de verdad alguno de los títulos? Nyaa casa por el principio de cada
+    palabra: "Dan da dan" encuentra "[DantalianSubs] Yofukashi…" o "The Dangers in My Heart".
+    Vale cada palabra entera (o su principio si es larga) o el título todo junto."""
+    tokens = title_tokens(_fold(raw))
+    words, glued = set(tokens), "".join(tokens)
+    for base in bases:
+        want = title_tokens(_fold(base))
+        if not want:
+            return True  # título sin letras latinas: no se puede comprobar
+        if len(joined := "".join(want)) >= 5 and joined in glued:
+            return True
+        if all(w in words or (len(w) >= 5 and any(x.startswith(w) for x in words)) for w in want):
+            return True
+    return False
 
 
 def distinctive_tokens(title: str, own: set[str]) -> tuple[str, ...]:

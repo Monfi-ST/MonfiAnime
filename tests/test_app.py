@@ -373,6 +373,62 @@ async def test_ai_uses_installed_model_when_configured_one_is_missing(tmp_path) 
     assert ai.model == "gemma4:e4b"
 
 
+async def test_ai_says_why_it_fails(tmp_path, monkeypatch) -> None:
+    models: list = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/generate":
+            return httpx.Response(500, json={"error": "model requires more system memory"})
+        return httpx.Response(200, json={"models": models})
+
+    monkeypatch.setattr("app.setup.gpu", dict)
+    ai = AIManager(exe=tmp_path / "ollama.exe", model="gemma4:12b")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        await ai.warm(c)
+        assert ai.state == "missing" and "terminar" in ai.info()["why"]
+        models.append({"name": "gemma4:12b"})
+        await ai.warm(c)
+        assert ai.state == "error" and "memory" in ai.info()["why"]
+
+
+async def test_ai_install_survives_a_restart(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app import setup
+
+    pending, exe = tmp_path / "ai-install.json", tmp_path / "ollama.exe"
+    exe.write_text("")
+    monkeypatch.setattr(setup, "AI_PENDING", pending)
+    monkeypatch.setattr(setup, "jobs", {})
+    monkeypatch.setattr(setup, "RETRIES", 1)
+    monkeypatch.setattr(setup.config, "OLLAMA_EXE", exe)
+    monkeypatch.setattr(setup.config, "ROOT", tmp_path)
+    monkeypatch.setattr(setup.config, "OLLAMA_MODEL", "x")
+    monkeypatch.setattr("app.setup.gpu", dict)
+    pulled = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/pull":
+            pulled.append(req.content)
+            if len(pulled) == 1:
+                raise httpx.ReadError("se corta")
+            return httpx.Response(200, text='{"status": "success"}\n')
+        return httpx.Response(200, json={"models": [{"name": "gemma4:e4b"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        app_ = SimpleNamespace(state=SimpleNamespace(http=c, ai=AIManager(exe=exe)))
+        await setup.resume_ai(app_)
+        assert pulled == []  # nada a medias, nada que hacer
+        await setup._install_ai(app_, "gemma4:e4b")
+        assert pending.exists() and setup.jobs["ai"]["state"] == "error"
+        await setup.resume_ai(app_)
+        assert not pending.exists() and setup.jobs["ai"]["state"] == "done"
+        assert app_.state.ai.model == "gemma4:e4b"
+        setup.jobs["ai"] = {"state": "running", "step": "Bajando", "pct": 40}
+        info = setup.ai_info(app_)
+        assert info["state"] == "installing" and info["pct"] == 40
+
+
 async def test_prefetch_next_prepares_same_release(monkeypatch) -> None:
     import asyncio
     from types import SimpleNamespace
@@ -386,7 +442,7 @@ async def test_prefetch_next_prepares_same_release(monkeypatch) -> None:
     monkeypatch.setattr(webapp, "play_order", lambda r, prefs, *a: order)
 
     async def ranked(app_, meta, ep):  # noqa: ANN001, ARG001
-        return None
+        return SimpleNamespace(ranked=[], statuses={})
 
     async def resolve(app_, h, ep, s):  # noqa: ANN001, ARG001
         return f"https://cdn/{h[:1]}/{ep}"
@@ -395,7 +451,9 @@ async def test_prefetch_next_prepares_same_release(monkeypatch) -> None:
     monkeypatch.setattr(core, "ranked_for", ranked)
     monkeypatch.setattr(core, "_resolve_any", resolve)
     monkeypatch.setattr(core, "_prepare_subs", lambda *a, **k: prepared.append(a[1:4]))
-    store = SimpleNamespace(release=lambda h: ("x", "[B] Show - 02 [1080p]"))
+    store = SimpleNamespace(
+        release=lambda h: ("x", "[B] Show - 02 [1080p]"), get_many=lambda hs: {}
+    )
     app_ = SimpleNamespace(state=SimpleNamespace(store=store, settings=webapp.Settings()))
     meta = SimpleNamespace(episode_count=12, season=1)
     job = SimpleNamespace(done=asyncio.Event())

@@ -36,7 +36,10 @@ class Player:
         if not self.path and config.MPV_PATH:  # instalado después (asistente)
             self.path = config.MPV_PATH
             self.pipes = [self.pipes[0], *conf_pipes(Path(self.path).parent)]
-        return bool(self.path) and Path(self.path).exists()
+        try:
+            return bool(self.path) and Path(self.path).exists()
+        except OSError:  # disco desconectado o sin permiso
+            return False
 
     @property
     def running(self) -> bool:

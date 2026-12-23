@@ -7,7 +7,7 @@ MonfiAnime es un programa gratuito que funciona en tu propio ordenador. No tiene
 Si pulsas «Conectar con Google Drive», MonfiAnime guarda en tu Drive tu progreso para que sea el mismo en todos tus ordenadores.
 
 - **Qué permiso pide:** solo `drive.appdata`, el de su propia carpeta oculta. No puede ver, cambiar ni borrar ningún otro archivo de tu Drive.
-- **Qué guarda:** los animes que ves, los episodios vistos y el minuto en el que te quedaste, tu lista de pendientes y el nombre de cada ordenador conectado.
+- **Qué guarda:** los animes que ves, los episodios vistos y el minuto en el que te quedaste, tus notas, tu lista de pendientes y el nombre de cada ordenador conectado.
 - **Qué lee de tu cuenta:** tu dirección de correo, solo para enseñarte en Opciones qué cuenta has conectado.
 - **Dónde queda:** en tu Drive y en tus ordenadores. El permiso de acceso se guarda solo en el ordenador que has conectado. Nada de esto se envía a nadie más, ni se vende, ni se usa para publicidad o para entrenar modelos de IA.
 

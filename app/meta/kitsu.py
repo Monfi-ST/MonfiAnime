@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import re
+import time
 from dataclasses import dataclass
 
 import httpx
 
 from app import config
 from app.cache import TTLCache
+from app.files import save_json
 from app.parsing.release import ROMAN, distinctive_tokens, season_from_title, title_tokens
 
 API = config.KITSU_API + "/anime/"
 _cache = TTLCache(ttl=24 * 3600)
+log = logging.getLogger("monfianime.kitsu")
+
+# Última ficha buena de cada anime: si Kitsu se cae, lo que ya has abierto se sigue pudiendo ver.
+OFFLINE_PATH = config.DATA_DIR / "kitsu.json"
+OFFLINE_MAX = 400
+RETRY_S = 0.6
+_KEEP = ("canonicalTitle", "titles", "posterImage", "coverImage", "startDate", "episodeCount",
+         "subtype", "status", "synopsis", "averageRating")  # fmt: skip
+_offline: dict[str, dict] | None = None
 _SEASON_WORDS = re.compile(
     r"\b\d{1,2}(?:st|nd|rd|th)\s+Season\b|\bSeason\s*\d{1,2}\b|\bS\d{1,2}\b", re.I
 )
@@ -132,11 +146,61 @@ async def get_sibling_markers(
     return markers + spinoff_markers(meta)
 
 
+def _saved() -> dict[str, dict]:
+    global _offline
+    if _offline is None:
+        try:
+            _offline = json.loads(OFFLINE_PATH.read_text("utf-8"))
+        except (OSError, ValueError):
+            _offline = {}
+    return _offline
+
+
+def _remember(kitsu_id: str, data: dict) -> None:
+    saved, now = _saved(), time.time()
+    if now - saved.get(kitsu_id, {}).get("at", 0) < 86400:
+        return
+    a = data.get("attributes") or {}
+    saved[kitsu_id] = {"at": now, "a": {k: a[k] for k in _KEEP if k in a}}
+    for k in sorted(saved, key=lambda k: saved[k]["at"])[:-OFFLINE_MAX]:
+        del saved[k]
+    try:
+        save_json(OFFLINE_PATH, saved, indent=None)
+    except OSError as e:
+        log.info("No pude guardar la ficha: %s", e)
+
+
+async def get_anime(client: httpx.AsyncClient, kitsu_id: str) -> dict:
+    """{id, attributes} de Kitsu. Un corte o un 5xx se reintenta; si sigue, la última guardada."""
+    for last in (False, True):
+        try:
+            r = await client.get(
+                API + kitsu_id, headers={"Accept": "application/vnd.api+json"}, timeout=10
+            )
+            r.raise_for_status()
+            data = r.json()["data"]
+            _remember(kitsu_id, data)
+            return data
+        except (httpx.HTTPError, ValueError) as e:
+            code = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else 0
+            if 400 <= code < 500 and code != 429:
+                raise
+            if not last:
+                await asyncio.sleep(RETRY_S)
+                continue
+            if (hit := _saved().get(kitsu_id)) is None:
+                if isinstance(e, ValueError):
+                    raise httpx.DecodingError("Kitsu no ha mandado JSON") from e
+                raise
+            log.warning("Kitsu no contesta (%s): uso la ficha guardada de %s", e, kitsu_id)
+            return {"id": kitsu_id, "attributes": hit["a"]}
+    raise AssertionError
+
+
 async def get_meta(client: httpx.AsyncClient, kitsu_id: str) -> AnimeMeta:
     if (hit := _cache.get(kitsu_id)) is not None:
         return hit
-    r = await client.get(API + kitsu_id, headers={"Accept": "application/vnd.api+json"})
-    r.raise_for_status()
-    meta = meta_from_attributes(kitsu_id, r.json()["data"]["attributes"])
+    data = await get_anime(client, kitsu_id)
+    meta = meta_from_attributes(kitsu_id, data["attributes"])
     _cache.set(kitsu_id, meta)
     return meta

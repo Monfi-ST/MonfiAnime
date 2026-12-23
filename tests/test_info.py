@@ -131,8 +131,11 @@ async def test_known_ids_asks_kitsu_only_once(tmp_path, monkeypatch) -> None:
 
     def handler(req: httpx.Request) -> httpx.Response:
         asked.append(req.url.path)
-        maps = [{"attributes": {"externalSite": "anilist/anime", "externalId": "55"}}]
-        return httpx.Response(200, json={"data": maps})
+        assert req.url.params["filter[id]"] == "10"
+        maps = [{"id": "m", "attributes": {"externalSite": "anilist/anime", "externalId": "55"}}]
+        rel = {"mappings": {"data": [{"type": "mappings", "id": "m"}]}}
+        anime = {"id": "10", "relationships": rel}
+        return httpx.Response(200, json={"data": [anime], "included": maps})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
         for _ in range(2):

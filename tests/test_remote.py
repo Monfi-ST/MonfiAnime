@@ -100,7 +100,7 @@ def test_rplay_prepares_vlc_link(monkeypatch, tmp_path) -> None:
     from app import webapp
     from app.sources.nyaa import NyaaItem
 
-    async def fake_pick(app_, st, kitsu_id, ep, chosen):
+    async def fake_pick(app_, st, kitsu_id, ep, chosen, alive=None):
         st.title = "Frieren · Episodio 3"
         it = NyaaItem(title="[SubsPlease] Frieren - 03 (1080p).mkv", infohash="a" * 40, size=1,
                       seeders=1, leechers=0, category="1_2", url="", trusted=False)  # fmt: skip

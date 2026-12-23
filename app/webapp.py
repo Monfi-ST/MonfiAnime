@@ -22,10 +22,12 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from app import config
+from app import config, setup
 from app.debrid.base import DebridError
+from app.errors import KITSU_DOWN, plain
 from app.meta import kitsu
 from app.parsing.release import SubsEs
+from app.picker import Picker, PlayError
 from app.player import Player
 from app.probe_store import ProbeStatus
 from app.settings import DEFAULTS, Settings, translator_order
@@ -57,11 +59,12 @@ def _load_token(path: Path = config.DATA_DIR / "app.token") -> str:
 
 TOKEN = _load_token()
 WEB = Path(__file__).parent / "web"
-STATIC = {"app.css": "text/css", "app.js": "text/javascript", "logo.svg": "image/svg+xml",
+STATIC = {"app.css": "text/css", "app.js": "text/javascript", "play.js": "text/javascript",
+          "logo.svg": "image/svg+xml",
           "favicon.svg": "image/svg+xml", "icon-180.png": "image/png",
           "icon-512.png": "image/png", "pair.html": "text/html"}  # fmt: skip
 KITSU = config.KITSU_API
-MAX_UNKNOWN_TRIES = 4  # torrents sin sondear que se prueban antes de rendirse
+NO_MPV = "No encuentro el reproductor (MPV). Vuelve a ponerlo en Opciones → asistente"
 
 _ALLOWED_HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}
 _ALLOWED_ORIGINS = {f"http://{h}" for h in _ALLOWED_HOSTS}
@@ -137,21 +140,26 @@ def state(app_) -> PlayState:  # noqa: ANN001
 
 
 def play_order(
-    r, prefs: dict | None = None, untranslatable: set | frozenset = frozenset()
-) -> list[tuple]:  # noqa: ANN001, E501
+    r,  # noqa: ANN001
+    prefs: dict | None = None,
+    untranslatable: set | frozenset = frozenset(),
+    last_resort: bool = False,
+    pending: bool = False,
+) -> list[tuple]:
     """Qué probar, en orden, según las preferencias. Por defecto (priority=es): subs ES en
     buena calidad (min_res..max_res, 4K incluido) > buena calidad (se traduce) > subs ES >
     el resto; con priority=quality, la mayor resolución primero y el español después. Dentro
     de cada nivel, más resolución primero, luego lo que se sabe que funciona (⚡) y luego lo
-    no sondeado (salvo ❔). Nunca 🚫, ⏳ ni ⚠️ ni nada por encima de max_res."""
+    no sondeado (salvo ❔). Nunca 🚫, ⏳ ni ⚠️ ni nada por encima de max_res.
+    `last_resort` añade los ❔; `pending`, los ⏳ (para elegir cuál descargar)."""
     p = {**DEFAULTS, **(prefs or {})}
     out = []
     for i, (rel, it) in enumerate(r.ranked):
         st = r.statuses.get(it.infohash)
         est = r.estimates.get(it.infohash)
-        if st not in (ProbeStatus.CACHED, None):
+        if st not in (ProbeStatus.CACHED, None) and not (pending and st == ProbeStatus.NOT_CACHED):
             continue
-        if st is None and est is not None and est.likely_blocked:
+        if not last_resort and st is None and est is not None and est.likely_blocked:
             continue
         res = rel.resolution or 0
         if res > p["max_res"]:
@@ -279,7 +287,12 @@ SEARCH_STATUS = {"current", "finished", "upcoming"}
 SEARCH_GENRES = {"action", "adventure", "comedy", "drama", "fantasy", "romance", "science-fiction",
                  "slice-of-life", "sports", "mystery", "horror", "psychological", "isekai",
                  "mecha", "music", "supernatural", "thriller"}  # fmt: skip
-SEARCH_SORT = {"popular": "popularityRank", "rating": "-averageRating", "new": "-startDate"}
+# Con `id` para desempatar: sin él, Kitsu repite y se salta animes entre una tanda y otra.
+SEARCH_SORT = {
+    "popular": "popularityRank,id",
+    "rating": "-averageRating,id",
+    "new": "-startDate,id",
+}
 
 
 def search_params(q: str, type: str, status: str, year: str, genre: str, sort: str) -> dict:  # noqa: A002
@@ -298,7 +311,7 @@ def search_params(q: str, type: str, status: str, year: str, genre: str, sort: s
     if sort in SEARCH_SORT:
         p["sort"] = SEARCH_SORT[sort]
     elif not q:
-        p["sort"] = "popularityRank"  # sin texto: lo más popular con esos filtros
+        p["sort"] = SEARCH_SORT["popular"]  # sin texto: lo más popular con esos filtros
     return p
 
 
@@ -311,19 +324,27 @@ async def api_search(
     year: str = "",
     genre: str = "",
     sort: str = "",
+    offset: int = 0,
 ) -> dict:
+    """De 20 en 20 (el máximo de Kitsu): `next` = por dónde seguir, null si no hay más."""
     client: httpx.AsyncClient = request.app.state.http
     params = search_params(q.strip(), type, status, year.strip(), genre, sort)
+    if offset > 0:
+        params["page[offset]"] = offset
     try:
-        if len(params) > 1 or params.get("sort"):
-            r = await client.get(f"{KITSU}/anime", params=params, timeout=10)
-        else:
-            r = await client.get(f"{KITSU}/trending/anime", params={"limit": 20}, timeout=10)
+        r = await client.get(f"{KITSU}/anime", params=params, timeout=10)
         r.raise_for_status()
-        return {"results": [_card(e) for e in r.json().get("data", [])]}
+        j = r.json()
+        data = j.get("data", [])
+        more = data and (j.get("links") or {}).get("next")
+        return {
+            "results": [_card(e) for e in data],
+            "total": (j.get("meta") or {}).get("count"),
+            "next": max(offset, 0) + len(data) if more else None,
+        }
     except (httpx.HTTPError, ValueError) as e:
         log.warning("Búsqueda en Kitsu falló: %s", e)
-        return {"results": [], "error": "Kitsu no responde"}
+        return {"results": [], "error": KITSU_DOWN}
 
 
 async def _aired_episodes(client: httpx.AsyncClient, kitsu_id: str) -> int | None:
@@ -351,11 +372,13 @@ async def _aired_episodes(client: httpx.AsyncClient, kitsu_id: str) -> int | Non
 async def api_anime(kitsu_id: str, request: Request) -> JSONResponse:
     client: httpx.AsyncClient = request.app.state.http
     try:
-        r = await client.get(f"{KITSU}/anime/{kitsu_id}", timeout=10)
-        r.raise_for_status()
-        card = _card(r.json()["data"])
+        card = _card(await kitsu.get_anime(client, kitsu_id))
+    except httpx.HTTPStatusError as e:
+        gone = e.response.status_code == 404
+        return JSONResponse({"error": "Este anime ya no está en Kitsu" if gone else KITSU_DOWN})
     except (httpx.HTTPError, KeyError, ValueError) as e:
-        return JSONResponse({"error": f"Kitsu: {e}"}, status_code=502)
+        log.warning("Ficha %s: %s", kitsu_id, e)
+        return JSONResponse({"error": KITSU_DOWN}, status_code=502)
     total = card["episodes"]
     if card["status"] == "current" or not total:
         aired = await _aired_episodes(client, kitsu_id)
@@ -430,7 +453,8 @@ async def api_streams(request: Request, kitsu_id: str, ep: int | None = None) ->
     try:
         meta = await kitsu.get_meta(request.app.state.http, kitsu_id)
     except httpx.HTTPError as e:
-        return JSONResponse({"error": f"Kitsu: {e}"}, status_code=502)
+        log.warning("Torrents %s: %s", kitsu_id, e)
+        return JSONResponse({"error": KITSU_DOWN}, status_code=502)
     if meta.is_movie:
         ep = None
     r = await core.ranked_for(request.app, meta, ep)
@@ -520,7 +544,7 @@ async def api_status(request: Request) -> dict:
     tr = request.app.state.subs.translation
     if st.subs == "translating" and (prog := tr.progress.get(st.job_key)):
         out["progress"] = round(100 * prog[0] / max(1, prog[1]))
-    out["ai"] = request.app.state.ai.info()
+    out["ai"] = setup.ai_info(request.app)
     out["mpv"] = request.app.state.player.available
     return out
 
@@ -531,6 +555,32 @@ async def _json(request: Request) -> dict:
         return body if isinstance(body, dict) else {}
     except ValueError:
         return {}
+
+
+@router.post("/api/warm")
+async def api_warm(request: Request) -> JSONResponse:
+    """Al abrir una ficha: con solo Real-Debrid, ir probando torrents del episodio que toca
+    para que, cuando le des a "Ver", ya se sepa cuál va. Con TorBox no hace falta."""
+    from app import main as core
+
+    if (why := check_request(request, need_token=True)) is not None:
+        return _deny(why)
+    body, app_ = await _json(request), request.app
+    kitsu_id, ep = str(body.get("kitsu_id") or ""), body.get("ep")
+    if not kitsu_id.isdigit() or not config.RD_TOKEN or app_.state.tb.active:
+        return JSONResponse({"ok": False})
+    if state(app_).stage in ("searching", "resolving") or app_.state.player.running:
+        return JSONResponse({"ok": False})  # el cupo, para lo que esperas o estás viendo
+
+    async def warm() -> None:
+        try:
+            meta = await kitsu.get_meta(app_.state.http, kitsu_id)
+            await core.ranked_for(app_, meta, None if meta.is_movie else int(ep or 1))
+        except (httpx.HTTPError, ValueError) as e:
+            log.info("Preparar %s: %s", kitsu_id, e)
+
+    core._spawn(warm())
+    return JSONResponse({"ok": True})
 
 
 @router.post("/api/play")
@@ -547,7 +597,7 @@ async def api_play(request: Request) -> JSONResponse:
     play_id = st.id + 1
     request.app.state.play = st = PlayState(
         id=play_id, stage="searching", kitsu_id=kitsu_id, ep=ep,
-        text="Buscando en Nyaa, nekoBT y Torrentio…",
+        text="Buscando el episodio…",
     )  # fmt: skip
     try:
         result = await _play(
@@ -555,15 +605,11 @@ async def api_play(request: Request) -> JSONResponse:
         )
     except Exception as e:
         log.exception("Reproducir falló")
-        result = {"ok": False, "error": str(e)}
+        result = {"ok": False, "error": plain(e)}
     if not result.get("ok"):
         st.stage, st.text = "error", result.get("error", "No se pudo reproducir")
         return JSONResponse(result, status_code=200)
     return JSONResponse(result)
-
-
-class PlayError(Exception):
-    """No se puede reproducir (el mensaje va tal cual a la app)."""
 
 
 @dataclass
@@ -576,7 +622,14 @@ class Picked:
     job: object | None
 
 
-async def pick_and_resolve(app_, st, kitsu_id: str, ep: int | None, chosen) -> Picked:  # noqa: ANN001
+async def pick_and_resolve(  # noqa: ANN201
+    app_,
+    st,
+    kitsu_id: str,
+    ep: int | None,
+    chosen,
+    alive=None,  # noqa: ANN001
+) -> Picked:
     """Elige el torrent (el pedido o el mejor según las opciones), consigue el enlace directo
     del debrid y pone en marcha los subtítulos. Común al PC (MPV) y al iPad (VLC)."""
     from app import main as core
@@ -590,42 +643,30 @@ async def pick_and_resolve(app_, st, kitsu_id: str, ep: int | None, chosen) -> P
     if chosen:
         order = [(rel, it, True) for rel, it in r.ranked if it.infohash == chosen.lower()]
     else:
-        order = play_order(r, settings(app_).data, _untranslatable(app_))
-        # Si mientras veías el anterior se prepararon los subs de este con un torrent, ese primero.
-        ready = _prefetched.get((kitsu_id, ep))
-        order.sort(key=lambda x: x[1].infohash != ready)
+        order = r.ranked
+
+    def order_of(last_resort: bool, pending: bool = False) -> list[tuple]:
+        prefs, no = settings(app_).data, _untranslatable(app_)
+        return play_order(r, prefs, no, last_resort=last_resort, pending=pending)
+
     if not order:
-        raise PlayError("No hay ningún torrent que se pueda reproducir ahora")
+        raise PlayError("No encuentro este episodio. Si acaba de salir, suele tardar unas horas")
 
     st.stage = "resolving"
-    url = None
-    unknown_tried = 0
-    prober = app_.state.prober
-    for rel, it, known_ok in order:
-        if not known_ok:
-            if unknown_tried >= MAX_UNKNOWN_TRIES:
-                continue
-            unknown_tried += 1
-        st.text, st.release = (
-            f"Preparando {rel.group or 'torrent'} {rel.resolution or ''}p…",
-            it.title,
-        )
-        key = (it.infohash, ep, meta.season)
-        url = core._resolved.get(key)
-        if url is None:
-            prober.user_busy += 1
-            try:
-                url = await core._resolve_any(app_, it.infohash, ep, meta.season)
-            except DebridError as e:
-                log.info("App: %s no vale (%s); pruebo el siguiente", it.infohash[:8], e)
-                url = None
-                continue
-            finally:
-                prober.user_busy -= 1
-            core._resolved.set(key, url)
-        break
-    if url is None:
-        raise PlayError("Ninguno de los torrents está disponible en tu debrid ahora")
+    picker = Picker(app_, r, ep, meta.season, st, alive or (lambda: True))
+    if chosen:
+        rel, it, _ = order[0]
+        st.text, st.release = f"Preparando {rel.group or 'torrent'}…", it.title
+        prober = app_.state.prober
+        prober.user_busy += 1
+        try:
+            url = core._resolved.get((it.infohash, ep, meta.season))
+            url = url or await picker.download(it.infohash)
+        finally:
+            prober.user_busy -= 1
+    else:
+        found = await picker.search(order_of, _prefetched.get((kitsu_id, ep)))
+        rel, it, url = found.rel, found.it, found.url
 
     stremio_id = f"kitsu:{kitsu_id}:{ep}" if ep is not None else f"kitsu:{kitsu_id}"
     job = None
@@ -650,9 +691,11 @@ async def _play(app_, st: PlayState, kitsu_id: str, ep: int | None, chosen,  # n
 
     player: Player = app_.state.player
     if not player.available:
-        return {"ok": False, "error": f"No encuentro tu MPV en {player.path}"}
+        return {"ok": False, "error": NO_MPV}
     try:
-        p = await pick_and_resolve(app_, st, kitsu_id, ep, chosen)
+        p = await pick_and_resolve(
+            app_, st, kitsu_id, ep, chosen, lambda: app_.state.play.id == st.id
+        )
     except PlayError as e:
         return {"ok": False, "error": str(e)}
     ep, it, job = p.ep, p.it, p.job
@@ -693,7 +736,10 @@ async def track_progress(app_, st: PlayState, kitsu_id: str, ep: int | None) -> 
         if (got := await player.position()) is not None:
             pos, dur = got
             if pos >= 5 and time.monotonic() - saved >= TRACK_SAVE_S:
-                hist.set_pos(kitsu_id, ep, pos, dur)
+                try:
+                    hist.set_pos(kitsu_id, ep, pos, dur)
+                except OSError as e:  # fichero cogido: se guarda en la siguiente vuelta
+                    log.warning("No pude guardar por dónde vas: %s", e)
                 saved = time.monotonic()
         await asyncio.sleep(TRACK_POLL_S)
     if pos >= 5:
@@ -726,6 +772,7 @@ async def watch_next(app_, st: PlayState, kitsu_id: str, ep: int) -> None:  # no
 
 
 NEXT_POLL_S = 0.7
+NEXT_WAITS = 30  # × 10 s
 TRACK_POLL_S = 5
 TRACK_SAVE_S = 15
 
@@ -748,7 +795,21 @@ async def prefetch_next(app_, meta, kitsu_id: str, ep: int, infohash: str, job) 
     try:
         await asyncio.wait_for(job.done.wait(), 30 * 60)
         r = await core.ranked_for(app_, meta, nxt)
-        order = [x for x in play_order(r, settings(app_).data, _untranslatable(app_)) if x[2]]
+
+        def ready() -> list[tuple]:
+            r.statuses.update(
+                app_.state.store.get_many(
+                    it.infohash for _, it in r.ranked if it.infohash not in r.statuses
+                )
+            )
+            return [x for x in play_order(r, settings(app_).data, _untranslatable(app_)) if x[2]]
+
+        order = ready()
+        for _ in range(NEXT_WAITS):  # con solo Real-Debrid hay que esperar a los sondeos
+            if order or not app_.state.prober.active:
+                break
+            await asyncio.sleep(10)
+            order = ready()
         if not order:
             log.info("App: ep %d sin torrents listos (⚡) para preparar", nxt)
             return
@@ -818,6 +879,7 @@ async def _feed(app_, st: PlayState, job, current) -> None:  # noqa: ANN001
     subs = app_.state.subs
     player: Player = app_.state.player
     hint = " · espacio = ver ya" if st.paused else ""
+    began = time.monotonic()
 
     async def waiting(ev: asyncio.Event, timeout: float, text) -> None:  # noqa: ANN001
         """Espera mostrando en MPV qué se está preparando (si arrancó en pausa)."""
@@ -825,6 +887,10 @@ async def _feed(app_, st: PlayState, job, current) -> None:  # noqa: ANN001
         while not ev.is_set() and time.monotonic() < end and current():
             if st.paused and await player.is_paused() is False:
                 st.paused = False  # le diste al espacio: ya no se espera
+            if st.paused and time.monotonic() - began > MAX_PAUSE_S:
+                st.paused = False  # tarda demasiado: se empieza y entran en cuanto estén
+                await player.resume()
+                await player.osd(SLOW_SUBS, 6000)
             if st.paused:
                 await player.osd(f"MonfiAnime: {text()}{hint}", 2500)
             try:
@@ -841,7 +907,9 @@ async def _feed(app_, st: PlayState, job, current) -> None:  # noqa: ANN001
         st.subs = "embedded"
         if await player.select_spanish():
             return
-        await _wait(job.embedded_done, 600)
+        await waiting(
+            job.embedded_done, 600, lambda: "sacando los subtítulos en español del vídeo…"
+        )
         if current() and job.embedded:
             await player.add_sub(job.embedded, "Español (vídeo)")
         return
@@ -876,6 +944,8 @@ async def _feed(app_, st: PlayState, job, current) -> None:  # noqa: ANN001
         st.subs = "none"
 
 
+MAX_PAUSE_S = 90  # lo más que se espera en pausa a los subtítulos
+SLOW_SUBS = "Los subtítulos en español tardan más de lo normal: entrarán en cuanto estén"
 LIVE_LEAD_S = 150  # con esto por delante ya se puede empezar (se traduce mucho más rápido)
 
 
@@ -937,11 +1007,12 @@ async def ai_open(request: Request) -> JSONResponse:
     ai = request.app.state.ai
     ai.ping()
     uses_local = any(t.name == "local" for t in request.app.state.subs.translation.translators)
-    if uses_local and ai.available and ai.state in ("off", "error"):
+    installing = (setup.jobs.get("ai") or {}).get("state") == "running"
+    if uses_local and ai.available and not installing and ai.state in ("off", "missing", "error"):
         from app import main as core
 
         core._spawn(ai.warm(request.app.state.http))
-    return JSONResponse(ai.info())
+    return JSONResponse(setup.ai_info(request.app))
 
 
 @router.post("/api/ai/ping")
@@ -949,7 +1020,7 @@ async def ai_ping(request: Request) -> JSONResponse:
     if (why := check_request(request, need_token=True)) is not None:
         return _deny(why)
     request.app.state.ai.ping()
-    return JSONResponse(request.app.state.ai.info())
+    return JSONResponse(setup.ai_info(request.app))
 
 
 @router.post("/api/ai/close")

@@ -1,8 +1,9 @@
-"""Animes pendientes de ver (data/watchlist.json). Uno sale de la lista solo al empezarlo."""
+"""Lo que quieres ver (data/watchlist.json), en dos listas: "Pendientes" (lo próximo) y "Algún
+día" (`later`: me interesa, sin prisa). Un anime está en una de las dos, y sale solo al empezarlo.
+"""
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app import config
+from app.files import load_json, save_json
 from app.watch import Gone
 
 router = APIRouter()
@@ -22,20 +24,16 @@ class Watchlist:
         self.gone = Gone(self.path)
 
     def load(self) -> dict:
-        try:
-            return json.loads(self.path.read_text("utf-8"))
-        except (OSError, ValueError):
-            return {}
+        return load_json(self.path)
 
     def _write(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-        tmp.replace(self.path)
+        save_json(self.path, data)
 
     def add(self, kitsu_id: str, info: dict) -> None:
-        data = self.load()
-        e = data.get(kitsu_id) or {"id": kitsu_id, "ts": time.time()}
+        data, later = self.load(), bool(info.get("later"))
+        e = data.get(kitsu_id) or {}
+        if not e or bool(e.get("later")) != later:  # al cambiar de lista, sube arriba
+            e = e | {"id": kitsu_id, "ts": time.time(), "later": later}
         data[kitsu_id] = e | {k: info[k] for k in FIELDS if info.get(k) not in (None, "")}
         self._write(data)
 
@@ -63,7 +61,7 @@ async def api_watchlist(request: Request) -> dict:
 
 @router.post("/api/watchlist")
 async def api_watchlist_set(request: Request) -> JSONResponse:
-    """{kitsu_id, on, title, poster, anilist...}: apuntar o quitar."""
+    """{kitsu_id, on, later, title, poster, anilist...}: apuntar (o cambiar de lista) o quitar."""
     from app.webapp import _deny, _json, check_request
 
     if (why := check_request(request, need_token=True)) is not None:

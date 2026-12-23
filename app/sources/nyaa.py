@@ -356,5 +356,10 @@ def _ordinal(n: int) -> str:
     return f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n if n < 20 else n % 10, 'th') }"
 
 
+def bases(titles: list[str]) -> list[str]:
+    """Los títulos tal como se buscan (sin temporada ni palabras con apóstrofe)."""
+    return _unique([_base(t) for t in titles])
+
+
 def _base(title: str) -> str:
     return clean_query(_SEASON_MARK.sub(" ", title)) or clean_query(title)

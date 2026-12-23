@@ -7,11 +7,11 @@ eps: {"<n>": {done, pos, dur, ts}}}. La película usa el episodio 0.
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
 from app import config
+from app.files import load_json, save_json
 
 DONE_AT = 0.85  # visto al pasar de aquí (el ending y el avance no cuentan)
 MIN_RESUME = 30  # segundos: menos que esto no se considera "a medias"
@@ -40,7 +40,9 @@ def summary(e: dict, total: int | None = None) -> dict:
         nxt = done[-1] + 1
     else:
         nxt = min((n for n in partial if n > 0), default=1)
-    complete = bool(total and nxt > total)
+    film = bool(eps.get(0, {}).get("done")) and not done and not partial
+    # `seen`: apuntado como visto a mano, aunque no se sepa cuántos episodios tiene.
+    complete = bool(film or e.get("seen") or (total and nxt > total))
     if complete:
         nxt = None
     resume = partial.get(nxt if nxt is not None else -1) or partial.get(0)
@@ -52,6 +54,7 @@ def summary(e: dict, total: int | None = None) -> dict:
         "total": total,
         "next": nxt,
         "complete": complete,
+        "score": e.get("score"),
         "resume": {"pos": resume["pos"], "dur": resume.get("dur", 0)} if resume else None,
     }
 
@@ -74,17 +77,11 @@ class Gone:
         self.path = path.with_name(path.stem + ".gone.json")
 
     def load(self) -> dict:
-        try:
-            return json.loads(self.path.read_text("utf-8"))
-        except (OSError, ValueError):
-            return {}
+        return load_json(self.path)
 
     def write(self, data: dict) -> None:
         old = time.time() - self.KEEP_S
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({k: t for k, t in data.items() if t > old}), "utf-8")
-        tmp.replace(self.path)
+        save_json(self.path, {k: t for k, t in data.items() if t > old})
 
     def add(self, kitsu_id: str) -> None:
         self.write(self.load() | {kitsu_id: time.time()})
@@ -96,16 +93,10 @@ class History:
         self.gone = Gone(self.path)
 
     def load(self) -> dict:
-        try:
-            return json.loads(self.path.read_text("utf-8"))
-        except (OSError, ValueError):
-            return {}
+        return load_json(self.path)
 
     def _write(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-        tmp.replace(self.path)
+        save_json(self.path, data)
 
     def entry(self, kitsu_id: str) -> dict:
         return self.load().get(kitsu_id, {})
@@ -151,6 +142,8 @@ class History:
         eps = eps_of(self.entry(kitsu_id))
         now = time.time()
         n = ep or 0
+        if action in ("unwatched", "upto") and self.entry(kitsu_id).get("seen"):
+            info = {**info, "seen": False}
         if action == "watched":
             eps[n] = {"done": True, "ts": now}
         elif action == "unwatched":
@@ -165,6 +158,41 @@ class History:
             raise ValueError(action)
         return self._update(kitsu_id, {**info, "ep": ep}, eps)
 
+    def rate(self, kitsu_id: str, score: float | None) -> dict:
+        """Tu nota (0-10) de algo que has visto; None la quita."""
+        data = self.load()
+        if not (e := data.get(kitsu_id)):
+            return {}
+        e["score"], e["ts"] = score, max(time.time(), e.get("ts", 0))
+        self._write(data)
+        return e
+
+    def add_seen(self, items: list[dict]) -> int:
+        """Apunta de golpe animes ya vistos: {id, title, poster, total, film, score}."""
+        data, now = self.load(), time.time()
+        for x in items:
+            e = data.get(x["id"], {})
+            eps = eps_of(e)
+            wanted = [0] if x.get("film") else range(1, (x.get("total") or 0) + 1)
+            eps |= {n: {"done": True, "ts": now} for n in wanted if not eps.get(n, {}).get("done")}
+            new = {k: x[k] for k in ("title", "poster", "total", "score") if x.get(k) is not None}
+            data[x["id"]] = e | new | {
+                "id": x["id"], "seen": True, "ts": now,
+                "eps": {str(n): v for n, v in sorted(eps.items())},
+            }  # fmt: skip
+        self._write(data)
+        return len(items)
+
+    def finished(self) -> list[dict]:
+        """Lo que has terminado, lo último primero."""
+        out = []
+        for e in sorted(self.load().values(), key=lambda e: -e.get("ts", 0)):
+            s = summary(e)
+            if s["complete"]:
+                s.pop("eps")
+                out.append({k: e.get(k) for k in ("id", "title", "poster", "ts")} | s)
+        return out
+
     def remove(self, kitsu_id: str) -> None:
         data = self.load()
         if data.pop(kitsu_id, None) is not None:
@@ -172,9 +200,13 @@ class History:
             self.gone.add(kitsu_id)
 
     def recent(self, n: int = 30) -> list[dict]:
-        items = sorted(self.load().values(), key=lambda e: -e.get("ts", 0))[:n]
+        """ "Seguir viendo": lo terminado no, que está en "Vistos"."""
         out = []
-        for e in items:
+        for e in sorted(self.load().values(), key=lambda e: -e.get("ts", 0)):
             s = summary(e)
+            if s["complete"]:
+                continue
+            if len(out) >= n:
+                break
             out.append({k: e.get(k) for k in ("id", "title", "poster", "ep", "release")} | s)
         return out

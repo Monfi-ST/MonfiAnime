@@ -1,3 +1,7 @@
+from types import SimpleNamespace
+
+import httpx
+
 from app import webapp
 from app.watch import History, resume_at, summary
 
@@ -52,9 +56,26 @@ def test_recent_includes_progress(tmp_path) -> None:
 def test_search_params_whitelist() -> None:
     p = webapp.search_params("frieren", "TV", "finished", "2023", "fantasy", "rating")
     assert p["filter[text]"] == "frieren" and p["filter[subtype]"] == "TV"
-    assert p["filter[categories]"] == "fantasy" and p["sort"] == "-averageRating"
+    assert p["filter[categories]"] == "fantasy" and p["sort"] == "-averageRating,id"
     p = webapp.search_params("", "x", "y", "19", "<script>", "")
-    assert p == {"page[limit]": 20, "sort": "popularityRank"}
+    assert p == {"page[limit]": 20, "sort": "popularityRank,id"}
+
+
+async def test_search_goes_on_page_by_page() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        off = int(req.url.params.get("page[offset]", 0))
+        data = [{"id": str(i), "attributes": {}} for i in range(off, min(off + 20, 45))]
+        links = {"next": "x"} if off + 20 < 45 else {}
+        return httpx.Response(200, json={"data": data, "links": links, "meta": {"count": 45}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(http=http)))
+        seen, offset = [], 0
+        while offset is not None:
+            r = await webapp.api_search(req, genre="romance", offset=offset)
+            seen += [x["id"] for x in r["results"]]
+            offset = r["next"]
+    assert seen == [str(i) for i in range(45)] and r["total"] == 45
 
 
 def test_relations_from_kitsu() -> None:

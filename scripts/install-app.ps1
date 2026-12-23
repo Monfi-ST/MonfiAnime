@@ -16,7 +16,7 @@ $profileDir = Join-Path $DataDir 'app-profile'
 $appArgs = "--app=http://127.0.0.1:$Port/ --user-data-dir=`"$profileDir`" --window-size=1260,840 " +
         "--no-first-run --no-default-browser-check --disable-background-mode " +
         "--disable-features=msEdgeStartupBoost,Translate"
-$icon = Join-Path $Repo 'app\web\monfi.ico'
+$icon = Join-Path $Repo 'app\web\app.ico'
 $targets = @(
     (Join-Path ([Environment]::GetFolderPath('Desktop')) 'MonfiAnime.lnk'),
     (Join-Path ([Environment]::GetFolderPath('Programs')) 'MonfiAnime.lnk')

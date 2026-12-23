@@ -122,6 +122,11 @@ Al abrir la app, MonfiAnime mira si hay una versión nueva y te avisa con las no
 
 No uses los dos PCs a la vez con la misma cuenta de debrid desde redes distintas.
 
+## Vistos y «Para ti»
+
+- **Vistos** (el ✓ de arriba): lo que has terminado, con tu nota del 0 al 10. Con **Pegar mi lista** apuntas de golpe lo que ya habías visto: un anime por línea y, si quieres, la nota detrás de un guion. Si tienes la lista en ChatGPT, Claude u otra IA, hay un botón con las instrucciones para que te la pase en ese formato.
+- **Para ti** (el botón morado): un feed sin fin hecho con lo que has visto. Openings y endings, adivina el opening, actores de voz que repiten, recomendaciones según tus notas, secuelas que te faltan y novedades de tu estilo. Se mueve con la rueda o las flechas, M silencia y 1-4 responden. Hacen falta al menos 5 animes vistos. Los openings son de [AnimeThemes](https://animethemes.moe) y los datos de [AniList](https://anilist.co).
+
 ## Tu perfil en varios PCs (opcional, en pruebas)
 
 De momento solo está abierto para quien lo prueba; llegará a todos en una próxima actualización.

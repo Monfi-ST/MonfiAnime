@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import zipfile
@@ -19,11 +20,21 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app import config
+from app.errors import plain
 
 log = logging.getLogger("monfianime.setup")
 router = APIRouter()
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 EXIT_RESTART = 75  # el supervisor relanza el servidor
+# Instalación de la IA en marcha: si el servidor se reinicia a medias (al guardar las claves, o
+# si se apaga el PC), al volver sigue sola. Ollama retoma el modelo por donde iba.
+AI_PENDING = config.DATA_DIR / "ai-install.json"
+# Lo que falta por instalar tras el asistente ({"mpv": true, "ai": true}). Se guardan las claves,
+# el servidor se reinicia UNA vez y al volver lo instala todo seguido: nada lo corta a medias.
+INSTALL_PENDING = config.DATA_DIR / "setup-install.json"
+LABELS = {"mpv": "Reproductor (MPV)", "ai": "Traductor con IA"}
+RETRIES = 6
+DISK_GB = {"gemma4:12b": 16, "gemma4:e4b": 12}
 OLLAMA_ZIP = "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip"
 KEYS = {
     "rd_token": "RD_TOKEN",
@@ -97,6 +108,30 @@ def _model_installed(model: str) -> bool:
     return (manifests / name / (tag or "latest")).exists()
 
 
+def _free_gb() -> int:
+    try:
+        return int(shutil.disk_usage(config.ROOT).free / 1e9)
+    except OSError:
+        return 999
+
+
+def friendly(e: Exception) -> str:
+    """El fallo, dicho para quien está instalando."""
+    if isinstance(e, httpx.TransportError):
+        return "Se ha cortado internet. Comprueba la conexión y vuelve a probar"
+    if isinstance(e, zipfile.BadZipFile):
+        return "La descarga llegó dañada. Vuelve a probar"
+    if isinstance(e, OSError) and e.errno == 28:
+        return "No queda espacio en el disco"
+    return str(e) or type(e).__name__
+
+
+def install_state() -> dict:
+    """Para la pantalla de instalación: qué se instala, por dónde va y qué ha fallado."""
+    items = [{"id": k, "label": LABELS[k], **jobs[k]} for k in LABELS if k in jobs]
+    return {"items": items, "active": any(x["state"] in ("queued", "running") for x in items)}
+
+
 @router.get("/api/setup/status")
 async def setup_status(request: Request) -> dict:
     g = await asyncio.to_thread(gpu)
@@ -118,6 +153,8 @@ async def setup_status(request: Request) -> dict:
         and (Path(config.MPV_PATH).parent / "portable_config").is_dir(),
         "keys": {k: bool(os.getenv(v, "").strip()) for k, v in KEYS.items() if k != "mpv_path"},
         "jobs": jobs,
+        "install": install_state(),
+        "free_gb": _free_gb(),
     }
 
 
@@ -180,8 +217,71 @@ async def setup_test(request: Request) -> JSONResponse:
             left = int(u["character_limit"]) - int(u["character_count"])
             return JSONResponse({"ok": True, "user": f"{left:,} caracteres disponibles"})
     except (httpx.HTTPError, ValueError, KeyError) as e:
-        return JSONResponse({"ok": False, "error": f"No se pudo comprobar: {e}"})
+        return JSONResponse({"ok": False, "error": f"No se pudo comprobar. {plain(e)}"})
     return JSONResponse({"ok": False, "error": "Servicio desconocido"}, status_code=400)
+
+
+def _values(body: dict) -> dict[str, str]:
+    values = {}
+    for field, env in KEYS.items():
+        if field in body and body[field] is not None:
+            v = str(body[field]).strip().replace("\n", "").replace("\r", "")
+            if v or field == "mpv_path":
+                values[env] = v
+    return values
+
+
+@router.post("/api/setup/finish")
+async def setup_finish(request: Request) -> JSONResponse:
+    """Último paso del asistente: guarda las claves e instala lo elegido ({mpv, ai})."""
+    if (deny := _guard(request)) is not None:
+        return deny
+    body = await request.json()
+    if install_state()["active"]:
+        return JSONResponse({"ok": True})
+    values = _values(body)
+    todo = {k: True for k in LABELS if body.get(k)}
+    jobs.clear()
+    if todo:
+        INSTALL_PENDING.parent.mkdir(parents=True, exist_ok=True)
+        INSTALL_PENDING.write_text(json.dumps(todo), "utf-8")
+    if values:
+        update_env(config.ROOT / ".env", values)
+        log.info("Asistente: guardado (%s); reinicio", ", ".join(sorted(values)))
+        asyncio.get_running_loop().call_later(1.0, os._exit, EXIT_RESTART)
+    elif todo:
+        from app.main import _spawn
+
+        for k in todo:
+            jobs[k] = {"state": "queued", "step": "En espera", "pct": 0}
+        _spawn(resume(request.app))
+    return JSONResponse({"ok": True, "restarting": bool(values)})
+
+
+async def resume(app_) -> None:  # noqa: ANN001
+    """Instala lo que dejó pedido el asistente (al arrancar y al pulsar "Reintentar")."""
+    try:
+        todo = json.loads(INSTALL_PENDING.read_text("utf-8"))
+        todo = [k for k in LABELS if todo.get(k)]
+    except (OSError, ValueError, AttributeError):
+        return await resume_ai(app_)
+    for k in todo:
+        jobs[k] = {"state": "queued", "step": "En espera", "pct": 0}
+    if "mpv" in todo:
+        await _install_mpv()
+        # Si falla no se repite solo en cada arranque (pide permiso a Windows): con el botón.
+        INSTALL_PENDING.write_text(json.dumps({"ai": "ai" in todo}), "utf-8")
+    if "ai" in todo:
+        await _setup_ai(app_)
+    INSTALL_PENDING.unlink(missing_ok=True)
+
+
+async def _setup_ai(app_) -> None:  # noqa: ANN001
+    g = await asyncio.to_thread(gpu)
+    if model := model_for(g.get("vram_mb", 0)):
+        await _install_ai(app_, model)
+    else:
+        jobs["ai"] = {"state": "error", "step": "Tu gráfica no da para la IA local", "pct": 0}
 
 
 @router.post("/api/setup/save")
@@ -189,13 +289,7 @@ async def setup_save(request: Request) -> JSONResponse:
     """Guarda las claves en el .env y reinicia el servidor para cargarlas."""
     if (deny := _guard(request)) is not None:
         return deny
-    body = await request.json()
-    values = {}
-    for field, env in KEYS.items():
-        if field in body and body[field] is not None:
-            v = str(body[field]).strip().replace("\n", "").replace("\r", "")
-            if v or field == "mpv_path":
-                values[env] = v
+    values = _values(await request.json())
     if not values:
         return JSONResponse({"ok": False, "error": "Nada que guardar"})
     update_env(config.ROOT / ".env", values)
@@ -207,12 +301,32 @@ async def setup_save(request: Request) -> JSONResponse:
 # --- instalaciones en segundo plano -----------------------------------------------
 
 
+async def _retry(job: dict, step: str, fn) -> None:  # noqa: ANN001
+    """Un corte de internet no tira la instalación: se reintenta y sigue por donde iba."""
+    for n in range(1, RETRIES + 1):
+        job["step"] = step
+        try:
+            return await fn()
+        except httpx.TransportError as e:
+            if n == RETRIES:
+                raise
+            log.info("Instalación: se cortó (%s); intento %d", type(e).__name__, n + 1)
+            job["step"] = "Se ha cortado internet. Lo intento otra vez…"
+            await asyncio.sleep(5 * n)
+
+
 async def _download(client: httpx.AsyncClient, url: str, dest: Path, job: dict) -> None:
-    async with client.stream("GET", url, follow_redirects=True, timeout=None) as r:
+    done = dest.stat().st_size if dest.exists() else 0
+    headers = {"Range": f"bytes={done}-"} if done else {}
+    slow = httpx.Timeout(30, read=60)
+    async with client.stream("GET", url, headers=headers, follow_redirects=True, timeout=slow) as r:
+        if r.status_code == 416:  # ya estaba entero
+            return
         r.raise_for_status()
-        total = int(r.headers.get("content-length") or 0)
-        done = 0
-        with dest.open("wb") as f:
+        if r.status_code != 206:
+            done = 0
+        total = done + int(r.headers.get("content-length") or 0)
+        with dest.open("ab" if done else "wb") as f:
             async for chunk in r.aiter_bytes(1 << 20):
                 f.write(chunk)
                 done += len(chunk)
@@ -224,38 +338,75 @@ async def _install_ai(app_, model: str) -> None:  # noqa: ANN001
     job = jobs["ai"] = {"state": "running", "step": "Preparando…", "pct": 0}
     client: httpx.AsyncClient = app_.state.http
     try:
+        AI_PENDING.parent.mkdir(parents=True, exist_ok=True)
+        AI_PENDING.write_text(json.dumps({"model": model}), "utf-8")
         if not config.OLLAMA_EXE.exists():
-            job["step"] = "Descargando el motor de IA (Ollama, ~1,7 GB)…"
+            need, free = DISK_GB.get(model, 12), _free_gb()
+            if free < need:
+                raise RuntimeError(f"Hacen falta {need} GB libres en el disco y quedan {free}")
             config.OLLAMA_DIR.mkdir(parents=True, exist_ok=True)
             tmp = config.OLLAMA_DIR / "ollama.zip.part"
-            await _download(client, OLLAMA_ZIP, tmp, job)
+            await _retry(job, "Descargando el motor (1 de 2)",
+                         lambda: _download(client, OLLAMA_ZIP, tmp, job))  # fmt: skip
             job["step"], job["pct"] = "Descomprimiendo…", 100
-            await asyncio.to_thread(lambda: zipfile.ZipFile(tmp).extractall(config.OLLAMA_DIR))
-            tmp.unlink(missing_ok=True)
+
+            def unzip() -> None:
+                try:
+                    with zipfile.ZipFile(tmp) as z:
+                        z.extractall(config.OLLAMA_DIR)
+                finally:
+                    tmp.unlink(missing_ok=True)  # si estaba dañado, la próxima vez desde cero
+
+            await asyncio.to_thread(unzip)
         ai = app_.state.ai
         await ai.ensure(client)
-        job["step"], job["pct"] = f"Descargando el modelo {model}…", 0
-        async with client.stream(
-            "POST", f"{ai.url}/api/pull", json={"model": model}, timeout=None
-        ) as r:
-            async for line in r.aiter_lines():
-                try:
-                    msg = json.loads(line)
-                except ValueError:
-                    continue
-                if msg.get("error"):
-                    raise RuntimeError(msg["error"])
-                if msg.get("total"):
-                    job["pct"] = round(100 * msg.get("completed", 0) / msg["total"])
+        job["pct"] = 0
+
+        async def pull() -> None:
+            async with client.stream(
+                "POST", f"{ai.url}/api/pull", json={"model": model}, timeout=None
+            ) as r:
+                async for line in r.aiter_lines():
+                    try:
+                        msg = json.loads(line)
+                    except ValueError:
+                        continue
+                    if msg.get("error"):
+                        if re.search("space|memory|version|not found|exist", msg["error"], re.I):
+                            raise RuntimeError(msg["error"])
+                        raise httpx.ReadError(msg["error"])  # la red: se reintenta
+                    if msg.get("total"):
+                        job["pct"] = round(100 * msg.get("completed", 0) / msg["total"])
+
+        await _retry(job, "Descargando el traductor (2 de 2)", pull)
         update_env(config.ROOT / ".env", {"OLLAMA_MODEL": model})
         config.OLLAMA_MODEL = ai.model = model  # sin esperar a reiniciar
+        AI_PENDING.unlink(missing_ok=True)
         from app.main import _spawn
 
         _spawn(ai.warm(client))
-        job.update(state="done", step="IA local lista", pct=100)
+        job.update(state="done", step="Listo", pct=100)
     except Exception as e:  # noqa: BLE001
         log.exception("Instalar la IA falló")
-        job.update(state="error", step=f"Error: {e}")
+        job.update(state="error", step=friendly(e))
+
+
+async def resume_ai(app_) -> None:  # noqa: ANN001
+    """Al arrancar: termina la instalación de la IA que se quedó a medias."""
+    try:
+        model = json.loads(AI_PENDING.read_text("utf-8"))["model"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    log.info("IA: sigo con la instalación que quedó a medias (%s)", model)
+    await _install_ai(app_, str(model))
+
+
+def ai_info(app_) -> dict:  # noqa: ANN001
+    """Estado de la IA para la app, contando la instalación en marcha."""
+    out, job = app_.state.ai.info(), jobs.get("ai") or {}
+    if job.get("state") == "running":
+        out |= {"available": True, "state": "installing", "why": job["step"], "pct": job["pct"]}
+    return out
 
 
 @router.post("/api/setup/install_ai")
@@ -321,22 +472,20 @@ async def _install_mpv() -> None:
             # permiso de administrador: Windows enseña el aviso y hay que aceptarlo.
             path = config._find_mpv()
             if not path:
-                job.update(step="Instalando MPV (acepta el aviso de Windows)…", pct=20)
+                job.update(step="Windows te va a pedir permiso: pulsa «Sí»", pct=20)
                 path = await _winget_mpv()
             update_env(config.ROOT / ".env", {"MPV_PATH": path})
             config.MPV_PATH = path
         if not (config.MPV_CONFIG_DIR / "mpv.conf").exists():
-            job.update(step="Descargando la configuración de anime (MPV Anime Build)…", pct=60)
+            job.update(step="Descargando la configuración de anime", pct=60)
             async with httpx.AsyncClient(follow_redirects=True, timeout=120) as c:
                 r = await c.get(config.ANIME_BUILD_ZIP)
                 r.raise_for_status()
             await asyncio.to_thread(install_profile, r.content)
-        job.update(
-            state="done", step=f"MPV listo: {config.MPV_PATH}", pct=100, path=config.MPV_PATH
-        )
+        job.update(state="done", step="Listo", pct=100, path=config.MPV_PATH)
     except Exception as e:  # noqa: BLE001
         log.exception("Instalar MPV falló")
-        job.update(state="error", step=f"Error: {e}")
+        job.update(state="error", step=friendly(e))
 
 
 APP_INSTALLER = "https://apps.microsoft.com/detail/9NBLGGH4NNS1"
@@ -364,8 +513,7 @@ async def _winget_mpv() -> str:
     if not winget:
         raise RuntimeError(
             "Este PC no tiene winget. Instala «App Installer» desde la Microsoft Store "
-            f"({APP_INSTALLER}) y vuelve a pulsar, o instala MPV tú y pon la ruta de "
-            "mpv.exe arriba."
+            f"({APP_INSTALLER}) y vuelve a probar, o instala MPV tú y elige «Ya tengo MPV»."
         )
     p = await asyncio.create_subprocess_exec(
         winget, "install", "-e", "--id", "shinchiro.mpv", "--silent",
@@ -380,7 +528,7 @@ async def _winget_mpv() -> str:
         log.warning("winget mpv (código %s): %s", p.returncode, " | ".join(lines[-5:]))
         raise RuntimeError(
             f"MPV no se instaló (winget: {lines[-1] if lines else p.returncode}). "
-            "Instálalo a mano desde mpv.io y pon la ruta de mpv.exe arriba."
+            "Instálalo desde mpv.io y elige «Ya tengo MPV» en el primer paso."
         )
     return path
 

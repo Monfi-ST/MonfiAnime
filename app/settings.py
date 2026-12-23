@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from app import config
+from app.files import load_json, save_json
 
 DEFAULTS: dict = {
     "max_res": 2160,  # no elegir nada por encima (2160 = 4K)
@@ -34,8 +34,8 @@ class Settings:
         self.path = Path(path)
         self.data = dict(DEFAULTS)
         try:
-            self.data.update(self._clean(json.loads(self.path.read_text("utf-8"))))
-        except (OSError, ValueError):
+            self.data.update(self._clean(load_json(self.path)))
+        except OSError:
             pass
 
     def __getitem__(self, key: str):  # noqa: ANN204
@@ -63,10 +63,7 @@ class Settings:
         self.data.update(self._clean(raw))
         if self.data["min_res"] > self.data["max_res"]:
             self.data["min_res"] = self.data["max_res"]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=1), "utf-8")
-        tmp.replace(self.path)
+        save_json(self.path, self.data)
         return self.data
 
 

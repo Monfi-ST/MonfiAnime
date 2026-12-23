@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pytest
 
-from app import config, sync
+from app import config, foryou, sync
 from app.ai import AIManager
+from app.meta import kitsu
 from app.sources import nyaa
 from app.subs import animetosho, mkvsubs, tools
 
@@ -37,6 +40,8 @@ def _fresh_nyaa(monkeypatch) -> None:
 def _no_real_ai(monkeypatch) -> None:
     """Los tests no tocan la IA real (ni su PID en data/ ni el Ollama que esté encendido)."""
     monkeypatch.setattr(AIManager, "kill_orphan", lambda self: None)
+    monkeypatch.setattr("app.setup.AI_PENDING", Path("no-existe") / "ai.json")
+    monkeypatch.setattr("app.setup.INSTALL_PENDING", Path("no-existe") / "setup.json")
 
 
 @pytest.fixture(autouse=True)
@@ -50,3 +55,18 @@ def _no_nekobt(monkeypatch) -> None:
 def _no_real_sync(monkeypatch, tmp_path) -> None:
     """Los tests no tocan la carpeta de la nube que haya configurada en este PC."""
     monkeypatch.setattr(sync, "CONFIG_PATH", tmp_path / "sync.json")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_foryou(monkeypatch, tmp_path) -> None:
+    """Ni lo guardado de "Para ti" en este PC."""
+    st = foryou.Store(tmp_path / "foryou")
+    monkeypatch.setattr(foryou, "store", lambda _app: st)
+
+
+@pytest.fixture(autouse=True)
+def _no_saved_kitsu(monkeypatch, tmp_path) -> None:
+    """Sin fichas guardadas de otro test, ni esperas al reintentar."""
+    monkeypatch.setattr(kitsu, "OFFLINE_PATH", tmp_path / "kitsu.json")
+    monkeypatch.setattr(kitsu, "_offline", None)
+    monkeypatch.setattr(kitsu, "RETRY_S", 0)

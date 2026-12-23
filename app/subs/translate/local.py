@@ -59,6 +59,10 @@ def _schema(n: int) -> dict:
     }
 
 
+ASK_TIMEOUT = 120.0
+MAX_BAD = 10  # con esto, el modelo no sirve: se pasa al siguiente traductor
+
+
 class LocalLLM:
     name = "local"
 
@@ -73,6 +77,7 @@ class LocalLLM:
         self.ai = ai
         self.batch = batch
         self.parallel = parallel
+        self._bad = 0  # respuestas inservibles seguidas
         self.on_progress: Callable[[int, int], None] | None = None
         self.on_part: Callable[[list[str], list[str]], None] | None = None  # (originales, ES)
 
@@ -91,6 +96,7 @@ class LocalLLM:
         except RuntimeError as e:
             raise TranslateError(str(e)) from e
         self.ai.busy += 1
+        self._bad, t0 = 0, time.monotonic()
         try:
             chunks = [lines[i : i + self.batch] for i in range(0, len(lines), self.batch)]
             done = 0
@@ -102,6 +108,8 @@ class LocalLLM:
                 prev = [to_plain(x) for x in lines[max(0, start - CONTEXT_LINES) : start]]
                 async with sem:
                     out = await self._batch(chunk, context, prev)
+                if not done:
+                    log.info("IA local: primer lote en %.0f s", time.monotonic() - t0)
                 done += len(chunk)
                 if self.on_part:
                     self.on_part(chunk, out)
@@ -109,7 +117,12 @@ class LocalLLM:
                     self.on_progress(done, len(lines))
                 return out
 
-            results = await asyncio.gather(*(run(i, c) for i, c in enumerate(chunks)))
+            tasks = [asyncio.create_task(run(i, c)) for i, c in enumerate(chunks)]
+            try:
+                results = await asyncio.gather(*tasks)
+            finally:
+                for t in tasks:
+                    t.cancel()  # si uno falla, los demás no siguen ocupando la gráfica
             return [x for part in results for x in part]
         finally:
             self.ai.busy -= 1
@@ -126,13 +139,18 @@ class LocalLLM:
                     "think": False,
                     "format": _schema(len(src)),
                     "keep_alive": "30m",
-                    "options": {"temperature": 0.2, "num_ctx": 4096},
+                    "options": {
+                        "temperature": 0.2,
+                        "num_ctx": 4096,
+                        # Un modelo pequeño puede ponerse a repetir y no acabar nunca.
+                        "num_predict": 200 + 80 * len(src),
+                    },
                     "messages": [
                         {"role": "system", "content": SYSTEM},
                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
                     ],
                 },
-                timeout=300,
+                timeout=ASK_TIMEOUT,
             )
         except httpx.HTTPError as e:
             raise TranslateError(f"IA local: {e}") from e
@@ -148,10 +166,14 @@ class LocalLLM:
 
     async def _batch(self, lines: list[str], context: str, prev: list[str]) -> list[str]:
         src = [to_plain(x) for x in lines]
-        for _ in range(2):
+        for _ in range(2 if len(lines) == self.batch else 1):
             got = await self._ask(src, context, prev)
             if got is not None:
+                self._bad = 0
                 return [from_plain(x) for x in got]
+            self._bad += 1
+            if self._bad >= MAX_BAD:
+                raise TranslateError("la IA local no responde bien")
         if len(lines) == 1:
             log.info("IA local: una línea se queda sin traducir: %r", src[0][:60])
             return lines

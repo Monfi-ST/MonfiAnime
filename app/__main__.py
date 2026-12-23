@@ -9,6 +9,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 
 import uvicorn
 
@@ -16,6 +17,7 @@ from app import config
 from app.logs import setup_logging
 
 EXIT_PORT_BUSY = 3
+ICON_VERSION = "4"  # súbelo al cambiar app/web/app.ico
 log = logging.getLogger("monfianime")
 
 
@@ -54,6 +56,24 @@ def port_owner(port: int) -> str:
     return "?"
 
 
+def refresh_icon() -> None:
+    """Tras cambiar el logo: los accesos directos que ya existen, con el icono nuevo (una vez)."""
+    done = config.DATA_DIR / "icon-version.txt"
+    try:
+        if sys.platform != "win32" or (done.exists() and done.read_text() == ICON_VERSION):
+            return
+        script = config.ROOT / "scripts" / "refresh-icon.ps1"
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            capture_output=True, text=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )  # fmt: skip
+        log.info("Icono de los accesos directos: %s", " | ".join(out.stdout.split("\n")).strip())
+        done.write_text(ICON_VERSION)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.info("No pude cambiar el icono de los accesos directos: %s", e)
+
+
 def main() -> int:
     setup_logging("addon.log")
     if not port_is_free(config.HOST, config.PORT):
@@ -70,6 +90,7 @@ def main() -> int:
     log.info(
         "MonfiAnime escuchando en http://%s:%d (PID %d)", config.HOST, config.PORT, os.getpid()
     )
+    threading.Thread(target=refresh_icon, daemon=True).start()
     try:
         asyncio.run(_serve())
     finally:

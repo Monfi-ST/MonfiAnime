@@ -25,6 +25,10 @@ APP_TIMEOUT = 45.0  # sin latido de la app en este tiempo = app cerrada
 CLOSE_GRACE = 12.0  # al cerrar la ventana: margen por si solo era una recarga
 
 
+class NoModel(RuntimeError):
+    """Ollama está, pero sin ningún modelo: la descarga no llegó a terminar."""
+
+
 def _kill_tree(pid: int) -> None:
     if os.name == "nt":
         subprocess.run(
@@ -51,6 +55,18 @@ def _is_ollama(pid: int) -> bool:
     return "ollama" in out
 
 
+def _reason(e: Exception) -> str:
+    """El motivo en una frase; lo que contesta Ollama dice más que el código HTTP."""
+    if isinstance(e, httpx.HTTPStatusError):
+        try:
+            return str(e.response.json()["error"])[:200]
+        except (ValueError, KeyError, TypeError):
+            return f"Ollama ha respondido {e.response.status_code}"
+    if isinstance(e, httpx.TimeoutException):
+        return "El modelo tarda demasiado en cargar"
+    return str(e)[:200] or type(e).__name__
+
+
 class AIManager:
     def __init__(
         self,
@@ -71,7 +87,8 @@ class AIManager:
         self.last_used = 0.0
         self.app_ping = 0.0
         self._had_app = False
-        self.state = "off"  # off | starting | loading | ready | error
+        self.state = "off"  # off | starting | loading | ready | missing | error
+        self.why = ""  # qué ha fallado, para enseñarlo en la app
         self.vram_mb: int | None = None  # se mide al arrancar Ollama (nvidia-smi)
         self.gpu_pct: int | None = None  # parte del modelo en la gráfica (/api/ps)
         self._lock = asyncio.Lock()
@@ -97,7 +114,7 @@ class AIManager:
 
     def info(self) -> dict:
         return {"available": self.available, "state": self.state, "model": self.model,
-                "app_open": self.app_open, "gpu_pct": self.gpu_pct}  # fmt: skip
+                "app_open": self.app_open, "gpu_pct": self.gpu_pct, "why": self.why}  # fmt: skip
 
     # --- ciclo de vida -----------------------------------------------------------
 
@@ -131,7 +148,7 @@ class AIManager:
 
                 self.vram_mb = (await asyncio.to_thread(gpu)).get("vram_mb", 0)
             if await self.is_up(client):
-                if self.state in ("off", "error"):
+                if self.state in ("off", "missing", "error"):
                     self.state = "ready"
                 return
             if not self.available:
@@ -171,7 +188,7 @@ class AIManager:
         r = await client.get(f"{self.url}/api/tags", timeout=10)
         names = [m.get("name", "") for m in r.json().get("models", [])]
         if not names:
-            raise RuntimeError("no hay ningún modelo descargado (asistente → instalar la IA)")
+            raise NoModel("La descarga de la IA no llegó a terminar")
         if self.model not in names:
             pick = next((n for n in names if n.startswith("gemma")), names[0])
             log.info("IA: %s no está descargado; uso %s", self.model, pick)
@@ -189,12 +206,15 @@ class AIManager:
                 timeout=180,
             )
             r.raise_for_status()
-            self.state = "ready"
+            self.state, self.why = "ready", ""
             await self._measure_gpu(client)
             log.info("IA: modelo %s cargado (%s%% en la gráfica, %d a la vez)",
                      self.model, self.gpu_pct, self.parallel)  # fmt: skip
-        except (httpx.HTTPError, RuntimeError, ValueError) as e:
-            self.state = "error"
+        except NoModel as e:
+            self.state, self.why = "missing", str(e)
+            log.warning("IA: %s", e)
+        except (httpx.HTTPError, RuntimeError, ValueError, OSError) as e:
+            self.state, self.why = "error", _reason(e)
             log.warning("IA: no pude preparar el modelo: %s", e)
 
     async def _measure_gpu(self, client: httpx.AsyncClient) -> None:

@@ -23,17 +23,42 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
-from app import config, discover, info, notice, remote, setup, sync, updater, watchlist, webapp
+from app import (
+    config,
+    discover,
+    foryou,
+    info,
+    library,
+    notice,
+    remote,
+    report,
+    resumen,
+    reto,
+    setup,
+    sync,
+    updater,
+    watchlist,
+    webapp,
+)
 from app.ai import AIManager
 from app.cache import TTLCache
 from app.debrid.probe import Prober
 from app.debrid.ratelimit import RateLimiter
 from app.debrid.realdebrid import Blocked, Dead, NotCached, RDError, RealDebrid, Unavailable
 from app.debrid.torbox import TorBox
+from app.errors import plain
 from app.history import Estimate, History
 from app.meta import kitsu
 from app.meta.kitsu import AnimeMeta
-from app.parsing.release import Release, SubsEs, is_other_entry, matches, parse_release
+from app.parsing.release import (
+    Release,
+    SubsEs,
+    has_title,
+    is_other_entry,
+    matches,
+    parse_release,
+)
+from app.picker import RESULT
 from app.probe_store import ProbeStatus, ProbeStore
 from app.ranking import Pair, rank
 from app.sources import nekobt, nyaa, torrentio
@@ -74,7 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             limiter=RateLimiter(
                 config.RD_REQUESTS_PER_MIN, burst=(config.RD_REQUESTS_PER_SEC, 1.0)
             ),
-            add_limiter=RateLimiter(1, period=60 / config.RD_ADDMAGNET_PER_MIN),
+            add_limiter=RateLimiter(config.RD_ADDMAGNET_PER_MIN, burst=(2, 1.0)),
         )
         store = ProbeStore(config.PROBE_DB)
         store.purge_expired()
@@ -85,6 +110,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             config.PROBE_TARGET_CACHED,
             config.PROBE_MAX,
             inspect=lambda h, url: record_tracks(store, h, url),
+            pace=RateLimiter(1, period=60 / max(1, config.RD_ADDMAGNET_PER_MIN - 3)),
         )
         app.state.http = client
         app.state.rd = rd
@@ -116,6 +142,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             prober.start()
         app.state.sync = sync.Sync(app)
         syncing = asyncio.create_task(app.state.sync.loop())
+        _spawn(setup.resume(app))
         try:
             yield
         finally:
@@ -278,12 +305,17 @@ async def find_candidates(
     known = meta.known_numbers
     pairs = []
     other = 0
+    bases = nyaa.bases(list(meta.titles))
+    strangers = []
     for it in items:
         rel = parse_release(it.title, known)
         if not matches(rel, ep, meta.season) and not _vouched(it, rel, ep, meta.season):
             continue
         if is_other_entry(rel, markers):
             other += 1
+            continue
+        if it.source != "torrentio" and not has_title(it.title, bases):
+            strangers.append(it.title)  # Torrentio busca por id: no hace falta
             continue
         pairs.append((rel, it))
     log.info(
@@ -292,6 +324,8 @@ async def find_candidates(
         meta.kitsu_id, meta.titles[0] if meta.titles else "?", ep, meta.season,
         len(queries), len(items), len(neko), len(tio), len(pairs), other,
     )  # fmt: skip
+    if strangers:
+        log.info("Con otro título: %d (p. ej. %s)", len(strangers), " | ".join(strangers[:4]))
     return pairs
 
 
@@ -614,12 +648,6 @@ async def stream(type_: str, stremio_id: str, request: Request) -> dict:
     }
 
 
-_RESULT = {
-    Blocked: ProbeStatus.BLOCKED,
-    Dead: ProbeStatus.DEAD,
-    NotCached: ProbeStatus.NOT_CACHED,
-    Unavailable: ProbeStatus.UNAVAILABLE,
-}
 _RD_CANT = {ProbeStatus.BLOCKED, ProbeStatus.DEAD, ProbeStatus.NOT_CACHED, ProbeStatus.UNAVAILABLE}
 
 
@@ -702,7 +730,7 @@ async def _resolve_any(app_: FastAPI, infohash: str, ep: int | None, s: int | No
     try:
         url = await rd.resolve(infohash, ep, s)
     except (Blocked, Dead, NotCached, Unavailable) as e:
-        store.set(infohash, _RESULT[type(e)], str(e))
+        store.set(infohash, RESULT[type(e)], str(e))
         if tb.active and (in_tb or isinstance(e, (Blocked, Dead))):
             return await via_tb(e)
         raise
@@ -937,6 +965,11 @@ app.include_router(discover.router)
 app.include_router(info.router)
 app.include_router(watchlist.router)
 app.include_router(sync.router)
+app.include_router(library.router)
+app.include_router(foryou.router)
+app.include_router(reto.router)
+app.include_router(resumen.router)
+app.include_router(report.router)
 app.include_router(updater.router)
 app.include_router(remote.router)
 
@@ -944,4 +977,5 @@ app.include_router(remote.router)
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception) -> JSONResponse:
     log.exception("Error no controlado en %s", request.url.path)
-    return JSONResponse({"error": str(exc)}, status_code=500)
+    text = plain(exc) if webapp.is_app_path(request.url.path) else str(exc)
+    return JSONResponse({"error": text}, status_code=500)

@@ -14,10 +14,13 @@ const api = async (path, body) => {
     headers: { "Content-Type": "application/json", "X-Monfi-Token": TOKEN, "X-Monfi-Remote": "1" },
     body: JSON.stringify(body),
   };
-  const r = await fetch(path, opt);
+  let r;
+  try { r = await fetch(path, opt); } catch (e) { throw noAnswer(); }
   if (REMOTE && r.status === 401) { location.reload(); return {}; } // emparejamiento caducado
-  return r.json();
+  try { return await r.json(); } catch (e) { throw noAnswer(); }
 };
+/* `net`: el servidor de este PC no contesta (se está reiniciando, se ha cerrado…). */
+const noAnswer = () => Object.assign(new Error("MonfiAnime no contesta. Suele volver solo en unos segundos."), { net: true });
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const size = (n) => n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : Math.round(n / 1048576) + " MB";
 const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
@@ -51,45 +54,60 @@ function railMix(posters) {
   }));
 }
 
-/* ---------- pendientes ---------- */
+/* ---------- lo que quieres ver: "Pendientes" (lo próximo) y "Algún día" (sin prisa) ---------- */
 const MARK_ICON = '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>';
+const LATER_ICON = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 7v5.4l3.6 2.2"/></svg>';
 let WL = [];
 const pendingOf = (a) => WL.find((x) => (a.id && x.id === a.id) || (a.anilist && x.anilist === a.anilist));
+const inList = (a, later) => { const x = pendingOf(a); return !!x && !!x.later === later; };
+const listed = (later) => WL.filter((x) => !!x.later === later);
 async function loadPending() {
   WL = (await api("/api/watchlist").catch(() => ({}))).items || [];
   paintPending();
 }
-async function togglePending(a) {
-  const had = pendingOf(a);
+/* Apunta en una de las dos listas, lo cambia de una a otra o, si ya estaba en esa, lo quita. */
+async function toggleList(a, later) {
+  const had = pendingOf(a), off = inList(a, later);
   let id = had?.id || a.id;
   if (!id) {
     const k = await api(`/api/kitsu_for/${a.anilist}?title=` + encodeURIComponent(a.title)).catch(() => ({}));
     if (!k.kitsu_id) { toast(k.error || "No se ha podido apuntar", { spin: false, err: true }); hideToast(4000); return; }
     id = k.kitsu_id;
   }
-  const r = await api("/api/watchlist", { kitsu_id: id, on: !had, title: a.title, poster: a.poster, anilist: a.anilist,
+  const r = await api("/api/watchlist", { kitsu_id: id, on: !off, later, title: a.title, poster: a.poster, anilist: a.anilist,
     year: a.year, format: a.format || KIND[a.subtype] || a.subtype }).catch(() => ({ error: "El servidor no responde" }));
   if (r.error) { toast(r.error, { spin: false, err: true }); hideToast(4000); return; }
   WL = r.items;
-  toast(had ? "Quitado de pendientes" : "Apuntado en pendientes", { spin: false }); hideToast(1800);
+  toast(off ? (later ? "Quitado de Algún día" : "Quitado de Pendientes") : had ? (later ? "Pasa a Algún día" : "Pasa a Pendientes")
+    : later ? "Guardado en Algún día" : "Apuntado en Pendientes", { spin: false });
+  hideToast(1800);
   paintPending();
 }
-/* Todo lo que depende de la lista: marcadores de las tarjetas, columna, contador y ficha. */
+/* Todo lo que depende de las listas: marcadores de las tarjetas, columna, pestañas y ficha. */
 function paintMarker(mk) {
-  const on = !!pendingOf(mk.anime);
-  mk.classList.toggle("on", on); mk.title = on ? "Quitar de pendientes" : "Apuntar en pendientes";
+  const on = inList(mk.anime, mk.later);
+  mk.classList.toggle("on", on);
+  mk.title = mk.later ? (on ? "Quitar de Algún día" : "Algún día: me interesa, sin prisa") : on ? "Quitar de Pendientes" : "Pendiente: lo quiero ver pronto";
+}
+function markers(a) {
+  return [false, true].map((later) => {
+    const mk = el(`<span class="mk ${later ? "later" : ""}">${later ? LATER_ICON : MARK_ICON}</span>`);
+    mk.anime = a; mk.later = later;
+    mk.onclick = (e) => { e.stopPropagation(); toggleList(a, later); };
+    paintMarker(mk);
+    return mk;
+  });
 }
 function paintPending() {
   document.querySelectorAll(".mk").forEach(paintMarker);
-  const n = $("#wlCount");
-  n.hidden = !WL.length; n.textContent = WL.length;
-  const box = $("#railWl");
-  box.innerHTML = `<h2>Pendientes${WL.length ? "<button>Ver todos</button>" : ""}</h2>`;
-  if (!WL.length) box.append(el('<p class="hint">Apunta lo que quieras ver con el marcador de cada carátula.</p>'));
+  paintTabs();
+  const next = listed(false), box = $("#railWl");
+  box.innerHTML = `<h2>Pendientes${next.length ? "<button>Ver todos</button>" : ""}</h2>`;
+  if (!next.length) box.append(el('<p class="hint">Apunta lo próximo que quieras ver con el marcador de cada carátula. Lo que te interese sin prisa, con el reloj.</p>'));
   else {
     $("button", box).onclick = () => go("pendientes");
     const g = el('<div class="wlgrid"></div>');
-    for (const x of WL.slice(0, 12)) {
+    for (const x of next.slice(0, 12)) {
       const b = el(`<button title="${esc(x.title + "\n" + pendingLine(x))}" aria-label="${esc(x.title)}"><img src="${esc(x.poster)}" alt="" loading="lazy"></button>`);
       b.onclick = () => go("anime/" + x.id);
       g.append(b);
@@ -98,14 +116,54 @@ function paintPending() {
   }
   paintMarkBtn();
 }
-async function pendingView() {
+
+/* ---------- Mi lista: todo lo tuyo en pestañas ---------- */
+const TABS = [["viendo", "Viendo"], ["vistos", "Vistos"], ["pendientes", "Pendientes"], ["algundia", "Algún día"]];
+let watching = [];
+const tabCount = (k) => ({ viendo: watching.length, vistos: SEEN.k.size, pendientes: listed(false).length, algundia: listed(true).length })[k];
+function listTabs(on) {
+  try { localStorage.setItem("monfi.lista", on); } catch (e) { /* sin almacenamiento */ }
+  const t = el('<div class="tabs" role="tablist" aria-label="Mi lista"></div>');
+  for (const [k, name] of TABS) {
+    const b = el(`<button role="tab" data-tab="${k}" aria-selected="${k === on}">${name}<i></i></button>`);
+    b.onclick = () => { if (k !== on) go(k, { replace: true }); };
+    t.append(b);
+  }
+  queueMicrotask(paintTabs);
+  return t;
+}
+function paintTabs() { document.querySelectorAll(".tabs [data-tab]").forEach((b) => { $("i", b).textContent = tabCount(b.dataset.tab); }); }
+function lastTab() { try { const t = localStorage.getItem("monfi.lista"); if (TABS.some(([k]) => k === t)) return t; } catch (e) { /* nada */ } return "vistos"; }
+async function listView(tab) {
+  const h = tab === "viendo" ? api("/api/history").catch(() => ({})) : null;
   await loadPending();
   view.innerHTML = "";
-  const sec = el(`<section class="section"><h2>Pendientes de ver</h2><div class="grid"></div></section>`);
-  for (const x of WL) $(".grid", sec).append(card(x, pendingLine(x)));
-  if (!WL.length) $(".grid", sec).replaceWith(el('<div class="empty">Aún no has apuntado nada. Pasa el ratón por una carátula y pulsa el marcador, o usa el botón «Pendiente» de la ficha.</div>'));
-  view.append(sec);
+  const later = tab === "algundia";
+  if (h) watching = (await h).items || [];
+  const items = h ? watching : listed(later);
+  const text = { viendo: "Lo que tienes a medias, por donde lo dejaste.", pendientes: "Lo próximo que vas a ver, lo que más ganas te da.", algundia: "Te interesa, pero sin prisa. Cuando te apetezca, pásalo a Pendientes con el marcador." }[tab];
+  const empty = { viendo: "No tienes nada a medias.", pendientes: "Aún no hay nada. En cada carátula, el marcador lo apunta aquí.", algundia: "Aún no hay nada. En cada carátula, el reloj lo guarda aquí." }[tab];
+  const sec = el(`<section class="section"><p class="hint lead">${text}</p><div class="grid"></div></section>`);
+  for (const x of items) $(".grid", sec).append(card(x, h ? progressLine(x, x.ep == null && x.eps?.["0"]) : pendingLine(x)));
+  if (!items.length) $(".grid", sec).replaceWith(el(`<div class="empty">${empty}</div>`));
+  view.append(listTabs(tab), sec);
 }
+
+/* ---------- vistos: marca discreta en las carátulas ---------- */
+let SEEN = { k: new Set(), a: new Set() }, seenKey = "";
+const seenOf = (a) => (a.anilist && SEEN.a.has(a.anilist)) || (a.id && SEEN.k.has(String(a.id)));
+async function loadSeen() {
+  const items = (await api("/api/library/seen").catch(() => ({}))).items;
+  if (!items) return;
+  const key = items.map((x) => x.id + (x.anilist || "")).join();
+  if (key === seenKey) return;
+  seenKey = key;
+  SEEN = { k: new Set(items.map((x) => x.id)), a: new Set(items.map((x) => x.anilist).filter(Boolean)) };
+  document.querySelectorAll(".card, .sgi").forEach(paintSeen);
+  paintTabs();
+}
+function paintSeen(c) { if (c.anime) c.classList.toggle("seen", !!seenOf(c.anime)); }
+const SEEN_TAG = '<span class="seentag"><svg viewBox="0 0 24 24"><path d="M9.5 17.6 4 12.1l1.8-1.8 3.7 3.7 8.7-8.7L20 7.1z"/></svg>Visto</span>';
 
 /* ---------- tarjetas ---------- */
 const KIND = { TV: "TV", movie: "Película", OVA: "OVA", ONA: "ONA", special: "Especial", music: "Música" };
@@ -114,11 +172,9 @@ function card(a, sub, onClick) {
   const img = $("img", c);
   if (a.poster) img.src = a.poster; else img.replaceWith(el('<div class="skel"></div>'));
   if (a.score) $(".poster", c).append(el(`<span class="score">★ ${(a.score / 10).toFixed(1)}</span>`));
-  const mk = el(`<span class="mk">${MARK_ICON}</span>`);
-  mk.anime = a;
-  mk.onclick = (e) => { e.stopPropagation(); togglePending(a); };
-  paintMarker(mk);
-  $(".poster", c).append(mk);
+  $(".poster", c).append(...markers(a), el(SEEN_TAG));
+  c.anime = a;
+  paintSeen(c);
   $(".ct", c).textContent = a.title;
   $(".cs", c).textContent = sub || "";
   c.title = a.title_en && a.title_en !== a.title ? `${a.title}\n${a.title_en}` : a.title;
@@ -169,10 +225,15 @@ addEventListener("scroll", () => { if (!rendering) scrolls[location.hash] = scro
 let routeSeq = 0;
 async function route() {
   closeDrawer();
+  closeReels();
+  closeQuiz();
   const seq = ++routeSeq;
   const h = location.hash.slice(1);
   const fresh = freshNav; freshNav = false;
   $("#backBtn").hidden = !h;
+  const zone = !h ? "home" : h === "parati" ? h : h.startsWith("reto") ? "reto" : h.startsWith("vistos") || h === "resumen" || ["lista", ...TABS.map((t) => t[0])].includes(h) ? "lista" : "";
+  document.querySelectorAll("[data-nav]").forEach((b) => b.classList.toggle("on", b.dataset.nav === zone));
+  document.documentElement.classList.toggle("wizard", h === "setup");
   rendering = true;
   // Entrando directo a una ficha también hace falta el collage del fondo.
   if (h && !$("#mosaic").childElementCount) api("/api/discover").then((d) => mosaic((d.sections || []).flatMap((s) => s.items.map((a) => a.poster)))).catch(() => {});
@@ -180,10 +241,22 @@ async function route() {
   try {
     if (h === "settings") await settingsView();
     else if (h === "setup") await setupView();
-    else if (h === "pendientes") await pendingView();
+    else if (h === "lista") { rendering = false; return go(lastTab(), { replace: true }); }
+    else if (["viendo", "pendientes", "algundia"].includes(h)) await listView(h);
+    else if (h === "vistos") await seenView();
+    else if (h === "vistos/lista") await importView();
+    else if (h === "vistos/temporadas") await seasonsView();
+    else if (h === "parati") await reelsView(fresh);
+    else if (h === "reto") await retoView();
+    else if ((m = h.match(/^reto\/(\w+)$/))) await quizView(m[1]);
+    else if (h === "resumen") await resumenView();
     else if ((m = h.match(/^anime\/(\d+)/))) await openAnime(m[1]);
     else if (h === "search" || h.startsWith("search?")) await searchView(new URLSearchParams(h.split("?")[1] || ""));
     else { $("#q").value = ""; await home(); }
+  } catch (e) {
+    // Nada de quedarse en "Cargando…": se dice y se puede volver a probar.
+    tell(h, e);
+    if (seq === routeSeq) { closeReels(); view.replaceChildren(failBox(e.net ? e.message : "Esta pantalla ha fallado. Vuelve a probar.", route)); }
   } finally {
     if (seq === routeSeq) {
       const y = fresh ? 0 : scrolls[location.hash] || 0;
@@ -252,8 +325,10 @@ async function rail() {
   const box = $("#rail");
   const h = await api("/api/history").catch(() => ({}));
   loadAiring();
+  loadSeen();
   loadPending(); // al empezar un anime sale solo de pendientes
   railMix((h.items || []).map((x) => x.poster));
+  watching = h.items || [];
   box.innerHTML = "<h2>Seguir viendo</h2>";
   if (!h.items?.length) { box.append(el('<p class="hint">Lo que veas aparecerá aquí con el episodio y el minuto por el que vas.</p>')); return; }
   for (const it of h.items) {
@@ -279,11 +354,462 @@ async function rail() {
   }
 }
 
+/* ---------- vistos: lo que has terminado, con tu nota ---------- */
+const note = (n) => n == null ? "" : String(n).replace(".", ",");
+function rateBox(id, score) {
+  const b = el(`<label class="rate" title="Tu nota, de 0 a 10">★ <input type="text" inputmode="decimal" maxlength="4" placeholder="Tu nota" aria-label="Tu nota, de 0 a 10" value="${note(score)}"></label>`);
+  const i = $("input", b);
+  let last = i.value;
+  const save = async () => {
+    const v = i.value.trim().replace(",", ".");
+    if (i.value.trim() === last) return;
+    const r = await api("/api/library/rate", { kitsu_id: id, score: v === "" ? null : v }).catch(() => ({ error: "El servidor no responde" }));
+    if (r.error) { toast(r.error, { spin: false, err: true }); hideToast(3000); i.value = last; return; }
+    last = i.value = note(r.score);
+    b.classList.toggle("has", r.score != null);
+    b.dispatchEvent(new CustomEvent("rated", { detail: r.score }));
+  };
+  b.classList.toggle("has", score != null);
+  b.onclick = (e) => e.stopPropagation();
+  i.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") i.blur(); };
+  i.onchange = i.onblur = save;
+  return b;
+}
+let seenSort = "score", seenQ = "";
+async function seenView() {
+  const { items = [] } = await api("/api/library").catch(() => ({}));
+  view.innerHTML = "";
+  const rated = items.filter((x) => x.score != null), eps = items.reduce((n, x) => n + (x.watched || 1), 0);
+  const sec = el(`<section class="section"><div class="h2row">${items.length ? `<span class="hint">${items.length} ${items.length === 1 ? "anime" : "animes"} · ${eps.toLocaleString("es-ES")} episodios${rated.length ? ` · nota media ${note((rated.reduce((n, x) => n + x.score, 0) / rated.length).toFixed(1))}` : ""}</span>` : ""}</div>
+    <div class="actions seenacts"><button class="btn primary small" data-go="vistos/lista"><span>Pegar mi lista</span></button></div><div class="grid"></div></section>`);
+  view.append(listTabs("vistos"), sec);
+  const g = $(".grid", sec);
+  if (!items.length) {
+    g.replaceWith(el(`<div class="empty">Aquí irá lo que termines, con tu nota. ¿Ya has visto un montón? Pega tu lista y se apunta todo de golpe.</div>`));
+    return;
+  }
+  const acts = $(".seenacts", sec);
+  acts.prepend(el('<button class="btn primary small" data-go="resumen"><span>Mi resumen</span></button>'));
+  acts.append(el('<button class="btn ghost small" data-go="vistos/temporadas" title="Marca de golpe las temporadas que también has visto"><span>¿Me falta alguna temporada?</span></button>'));
+  const copy = el('<button class="btn ghost small" title="Una línea por anime, con tu nota"><span>Copiar mi lista</span></button>');
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(items.map((x) => x.title + (x.score != null ? " - " + x.score : "")).join("\n"));
+    toast("Lista copiada", { spin: false }); hideToast(1800);
+  };
+  const tools = el(`<div class="seentools"><input type="search" placeholder="Buscar en vistos" aria-label="Buscar en vistos"><div class="seg"></div></div>`);
+  acts.append(copy, tools);
+  const paint = () => {
+    $(".seg", tools).replaceChildren(...[["score", "Tu nota"], ["ts", "Recientes"], ["title", "A-Z"]].map(([k, t]) => {
+      const b = el(`<button class="${k === seenSort ? "on" : ""}">${t}</button>`);
+      b.onclick = () => { seenSort = k; paint(); };
+      return b;
+    }));
+    const by = { score: (a, b) => (b.score ?? -1) - (a.score ?? -1) || b.ts - a.ts, ts: (a, b) => b.ts - a.ts, title: (a, b) => a.title.localeCompare(b.title) }[seenSort];
+    const q = seenQ.toLowerCase();
+    g.replaceChildren(...items.filter((x) => x.title.toLowerCase().includes(q)).sort(by).map((x) => {
+      const w = el('<div class="seenc"></div>');
+      const c = card({ id: x.id, title: x.title, poster: x.poster }, x.watched ? `${x.watched} ${x.watched === 1 ? "episodio" : "episodios"}` : "Película");
+      c.querySelectorAll(".mk").forEach((m) => m.remove());
+      $(".seentag", c)?.remove();
+      c.anime = null; c.classList.remove("seen"); // aquí ya se sabe
+      const r = rateBox(x.id, x.score);
+      r.addEventListener("rated", (e) => { x.score = e.detail; });
+      w.append(c, r);
+      return w;
+    }));
+  };
+  const s = $("input", tools);
+  s.value = seenQ;
+  s.oninput = () => { seenQ = s.value.trim(); paint(); };
+  s.onkeydown = (e) => e.stopPropagation();
+  paint();
+}
+
+/* Pegar una lista: la app propone y tú confirmas; hasta entonces no se apunta nada. */
+const AI_PROMPT = `Convierte mi lista de animes vistos a este formato, para pegarla en una app:
+- Una línea por anime, nada más (sin números delante, sin comentarios ni títulos de sección).
+- Título en romaji o en inglés, el oficial, y si tiene nota: " - " y la nota de 0 a 10 con punto decimal.
+- Si puntúo una serie entera, pon solo la primera temporada.
+Ejemplo:
+Shigatsu wa Kimi no Uso - 9.4
+Toradora! - 7.5
+Horimiya
+Mi lista es la que ya te he contado o la que pego a continuación:`;
+let importText = "";
+async function importView() {
+  view.innerHTML = "";
+  const sec = el(`<section class="section import"><h2>Pegar mi lista</h2>
+    <p class="hint">Un anime por línea y, si quieres, tu nota detrás de un guion: <span class="code">Your Lie in April - 9.4</span>. Vale el título en japonés o en inglés. Antes de apuntar nada te enseño lo que he encontrado.</p>
+    <textarea rows="12" spellcheck="false" placeholder="Shigatsu wa Kimi no Uso - 9.4&#10;Toradora - 7.5&#10;Horimiya"></textarea>
+    <div class="actions"><button class="btn primary"><span>Buscar mis animes</span></button><button class="btn ghost small"><span>Copiar instrucciones para mi IA</span></button></div>
+    <p class="hint">¿Tienes la lista en ChatGPT, Claude u otra IA, o en una nota desordenada? Copia las instrucciones, pégaselas y trae aquí lo que te devuelva.</p>
+    <div class="found"></div></section>`);
+  view.append(sec);
+  const ta = $("textarea", sec), out = $(".found", sec), [find, ai] = sec.querySelectorAll(".actions button");
+  ta.value = importText;
+  ta.oninput = () => { importText = ta.value; };
+  ta.onkeydown = (e) => e.stopPropagation();
+  ai.onclick = async () => { await navigator.clipboard.writeText(AI_PROMPT); toast("Copiado: pégaselo a tu IA", { spin: false }); hideToast(2500); };
+  find.onclick = async () => {
+    if (!ta.value.trim()) { ta.focus(); return; }
+    find.disabled = true;
+    out.innerHTML = '<div class="empty"><div class="spin" style="margin:0 auto 10px"></div>Buscando cada anime…</div>';
+    const r = await api("/api/library/match", { text: ta.value }).catch(() => ({ error: "El servidor no responde" }));
+    find.disabled = false;
+    if (r.error || !r.items?.length) { out.innerHTML = `<div class="empty">${esc(r.error || "No he entendido ninguna línea.")}</div>`; return; }
+    paintFound(out, r.items, new Set(r.have));
+    out.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+}
+/* Una línea de la lista. Se puede cambiar a mano: elegir otra opción o buscarla con otro nombre. */
+function foundRow(r, have, changed) {
+  const info = (p) => [KIND[p.subtype] || p.subtype, p.year, p.total ? p.total + " eps" : ""].filter(Boolean).join(" · ");
+  const row = el(`<div class="frow"><input type="checkbox" aria-label="Apuntar"><img alt="" loading="lazy"><div><b></b><small></small><button type="button" class="other"></button></div><em>${r.score != null ? "★ " + note(r.score) : ""}</em></div>`);
+  const box = $("input", row), img = $("img", row), other = $(".other", row);
+  let panel = null;
+  const fill = () => {
+    const p = r.options[r.pick];
+    box.hidden = img.hidden = !p;
+    box.checked = !!p && r.on;
+    if (p) img.src = p.poster;
+    $("b", row).textContent = p ? p.title : r.asked;
+    $("small", row).textContent = p ? [`«${r.asked}»`, info(p), have.has(p.id) ? "ya lo tenías" : ""].filter(Boolean).join(" · ") : "Sin elegir";
+    other.textContent = panel ? "Cerrar" : p ? "¿Es otro?" : "Buscarlo";
+  };
+  const close = () => { panel?.remove(); panel = null; row.classList.remove("open"); fill(); };
+  const open = (focus) => {
+    panel = el(`<div class="fpick"><form><input type="text" value="${esc(r.asked)}" aria-label="Buscar con otro nombre"><button>Buscar</button></form><div class="fopts"></div></div>`);
+    const list = $(".fopts", panel), q = $("input", panel);
+    const paint = (opts) => list.replaceChildren(...opts.map((p) => {
+      const b = el(`<button type="button" class="${r.on && p.id === r.options[r.pick]?.id ? "on" : ""}"><img src="${esc(p.poster)}" alt="" loading="lazy"><span><b>${esc(p.title)}</b><small>${esc(info(p))}</small></span></button>`);
+      b.onclick = () => { r.options = opts; r.pick = opts.indexOf(p); r.on = true; close(); changed(); };
+      return b;
+    }));
+    q.onkeydown = (e) => e.stopPropagation();
+    $("form", panel).onsubmit = async (e) => {
+      e.preventDefault();
+      if (!q.value.trim()) return;
+      list.innerHTML = "<p>Buscando…</p>";
+      const x = await api("/api/library/match", { text: q.value.trim(), one: true }).catch(() => ({}));
+      const opts = x.items?.[0]?.options || [];
+      if (opts.length) paint(opts); else list.innerHTML = `<p>${esc(x.error || "Nada con ese nombre. Prueba con otro.")}</p>`;
+    };
+    if (r.level !== "none") paint(r.options);
+    row.append(panel);
+    row.classList.add("open");
+    fill();
+    if (focus) q.focus();
+  };
+  box.onchange = () => { r.on = box.checked; changed(); };
+  other.onclick = () => (panel ? close() : open(true));
+  row.onclick = (e) => { if (!e.target.closest("button,input,.fpick") && r.pick >= 0) { box.checked = !box.checked; box.onchange(); } };
+  fill();
+  if (r.level !== "sure") open(false);
+  return row;
+}
+function paintFound(out, items, have) {
+  const dup = new Set(), rows = [];
+  for (const x of items) {
+    const o = x.options[0];
+    if (o && x.level !== "none" && dup.has(o.id)) continue; // la misma línea dos veces
+    if (o && x.level !== "none") dup.add(o.id);
+    rows.push({ ...x, pick: x.level === "none" ? -1 : 0, on: x.level === "sure" });
+  }
+  out.innerHTML = "";
+  const group = (level, title, hint) => {
+    const list = rows.filter((r) => r.level === level);
+    if (!list.length) return;
+    const s = el(`<div class="fgroup ${level}"><h3>${title} <small>${list.length}</small></h3><p class="hint">${hint}</p><div class="flist"></div></div>`);
+    for (const r of list) $(".flist", s).append(foundRow(r, have, () => count()));
+    out.append(s);
+  };
+  group("maybe", "Dudosos", "Pulsa el bueno. Si no sale, escribe el título de otra forma y búscalo.");
+  group("none", "No encontrados", "Búscalos con otro nombre: en japonés (romaji) o en inglés.");
+  group("sure", "Encontrados", "Desmarca lo que no sea, o pulsa «¿Es otro?» para cambiarlo.");
+  const bar = el('<div class="importbar"><button class="btn primary"><span></span></button><span class="hint">Se apuntan con todos sus episodios vistos.</span></div>');
+  const btn = $("button", bar);
+  const chosen = () => rows.filter((r) => r.on && r.pick >= 0).map((r) => ({ ...r.options[r.pick], score: r.score }));
+  const count = () => { const n = chosen().length; $("span", btn).textContent = `Apuntar ${n} ${n === 1 ? "anime" : "animes"}`; btn.disabled = !n; };
+  count();
+  btn.onclick = async () => {
+    btn.disabled = true;
+    const list = chosen();
+    const r = await api("/api/library/import", { items: list }).catch(() => ({ error: "El servidor no responde" }));
+    if (r.error) { toast(r.error, { spin: false, err: true }); hideToast(4000); btn.disabled = false; return; }
+    importText = "";
+    rail();
+    askSeasons(out, list);
+  };
+  out.append(bar);
+}
+async function seasonsView() {
+  view.innerHTML = "";
+  const sec = el('<section class="section import"><h2>Temporadas que faltan</h2><div class="found"></div></section>');
+  view.append(sec);
+  const { items = [] } = await api("/api/library").catch(() => ({}));
+  await askSeasons($(".found", sec), items, true);
+}
+/* "Kaguya-sama - 9" suele querer decir la serie entera: se ofrecen las demás temporadas. */
+async function askSeasons(out, list, review = false) {
+  const before = review ? list.length : 0;
+  const done = () => { const n = list.length - before; toast(n ? `${n} ${n === 1 ? "anime apuntado" : "animes apuntados"}` : review ? "No falta ninguna" : "Listo", { spin: false }); hideToast(2500); go("vistos", { replace: true }); };
+  out.innerHTML = `<div class="empty"><div class="spin" style="margin:0 auto 10px"></div>${review ? "" : "Apuntados. "}Miro si tienen más temporadas… Con listas largas puede tardar un minuto.</div>`;
+  const r = await api("/api/library/seasons", { ids: list.map((x) => x.id) }).catch(() => ({}));
+  const have = new Set(list.map((x) => x.id)), more = (r.items || []).filter((x) => !have.has(x.id));
+  const pos = Object.fromEntries(list.map((x, i) => [x.id, i]));
+  more.sort((a, b) => pos[a.of] - pos[b.of] || String(a.year).localeCompare(String(b.year)));
+  if (!out.isConnected) return;
+  if (!more.length) return done();
+  const from = Object.fromEntries(list.map((x) => [x.id, x]));
+  out.innerHTML = "";
+  const s = el(`<div class="fgroup"><h3>¿Has visto también las continuaciones? <small>${more.length}</small></h3>
+    <p class="hint">Marca las que hayas visto. Así «Para ti» no te las recomienda como si te faltaran.</p>
+    <div class="actions"><button class="btn ghost small"><span>Marcar todas</span></button></div></div>`);
+  const sagas = new Map();
+  const boxes = more.map((x) => {
+    const row = el(`<label class="frow"><input type="checkbox"><img src="${esc(x.poster)}" alt="" loading="lazy"><div><b>${esc(x.title)}</b><small>${esc([KIND[x.subtype] || x.subtype, x.year, x.total ? x.total + " eps" : ""].filter(Boolean).join(" · "))}</small></div></label>`);
+    const c = $("input", row);
+    c.onchange = paint;
+    (sagas.get(x.of) || sagas.set(x.of, []).get(x.of)).push([row, c]);
+    return c;
+  });
+  for (const [of, rows] of sagas) {
+    const g = el(`<div class="sgroup"><div class="sh"><b>${esc(from[of]?.title || "")}</b><button type="button">La he visto entera</button></div><div class="flist"></div></div>`);
+    $(".flist", g).append(...rows.map((r) => r[0]));
+    $("button", g).onclick = () => { const all = rows.every((r) => r[1].checked); rows.forEach((r) => { r[1].checked = !all; }); paint(); };
+    s.append(g);
+  }
+  const bar = el('<div class="importbar"><button class="btn primary"><span></span></button></div>');
+  function paint() { const n = boxes.filter((b) => b.checked).length; $("button span", bar).textContent = n ? `Apuntar ${n} más` : "No, ninguna"; }
+  $(".actions button", s).onclick = () => { const all = boxes.every((b) => b.checked); boxes.forEach((b) => { b.checked = !all; }); paint(); };
+  $("button", bar).onclick = async () => {
+    const pick = more.filter((_, i) => boxes[i].checked).map((x) => ({ ...x, score: from[x.of]?.score ?? null }));
+    if (pick.length) { await api("/api/library/import", { items: pick }).catch(() => {}); list = [...list, ...pick]; }
+    done();
+  };
+  paint();
+  out.append(s, bar);
+}
+
+/* ---------- para ti: reels de lo tuyo ---------- */
+let reels = null, reelMuted = false, reelVol = 0.6;
+try { reelMuted = localStorage.getItem("monfi.reels.muted") === "1"; reelVol = +(localStorage.getItem("monfi.reels.vol") ?? 0.6); } catch (e) { /* sin almacenamiento */ }
+const keep = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* nada */ } };
+function closeReels() {
+  if (!reels) return;
+  reels.stop();
+  reels.box.remove();
+  document.documentElement.classList.remove("inreels");
+  reels = null;
+}
+const SOUND = { on: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4.5v-15L8 9zm11.5-1.6v9.2a5 5 0 0 0 0-9.2z"/></svg>', off: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4.5v-15L8 9zm17.4.6L20 8.2l-2.4 2.4-2.4-2.4-1.4 1.4 2.4 2.4-2.4 2.4 1.4 1.4 2.4-2.4 2.4 2.4 1.4-1.4L19 12z"/></svg>' };
+let feed = { data: [], i: 0 }; // al volver de una ficha sigues en el mismo reel
+async function reelsView(fresh) {
+  view.innerHTML = "";
+  const box = el(`<div class="reels" tabindex="-1" aria-label="Para ti">
+    <div class="rtop"><button class="rback" aria-label="Volver"><svg viewBox="0 0 24 24"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg><b>Para ti</b></button>
+      <div class="rsound"><button aria-label="Sonido"></button><input type="range" min="0" max="1" step="0.05" aria-label="Volumen"></div></div>
+    <div class="rlist"><div class="reel wait"><div class="empty"><div class="spin" style="margin:0 auto 12px"></div>Preparando lo tuyo…</div></div></div>
+    <div class="rnav"><button aria-label="Anterior"><svg viewBox="0 0 24 24"><path d="M12 8l7 7-1.6 1.6L12 11.2l-5.4 5.4L5 15z"/></svg></button><button aria-label="Siguiente"><svg viewBox="0 0 24 24"><path d="M12 16 5 9l1.6-1.6 5.4 5.4 5.4-5.4L19 9z"/></svg></button></div></div>`);
+  document.body.append(box);
+  document.documentElement.classList.add("inreels");
+  const list = $(".rlist", box), items = [];
+  let on = -1, busy = false, end = false;
+  const me = reels = { box, stop: () => { io.disconnect(); items.forEach((r) => r.off()); } };
+  const io = new IntersectionObserver((es) => {
+    for (const e of es) if (e.isIntersecting) activate(items.findIndex((r) => r.node === e.target));
+  }, { root: list, threshold: 0.6 });
+  const activate = (i) => {
+    if (i < 0 || i === on) return;
+    items[on]?.off();
+    on = i;
+    feed.i = i;
+    items[i].on();
+    items[i + 1]?.pre?.();
+    if (!items[i].told) { items[i].told = true; api("/api/foryou", { action: "shown", key: items[i].key }).catch(() => {}); }
+    if (items.length - i < 5) more();
+  };
+  const step = (d) => items[Math.max(0, Math.min(items.length - 1, on + d))]?.node.scrollIntoView({ behavior: "smooth" });
+  const more = async () => {
+    if (busy || end) return;
+    busy = true;
+    const r = await api("/api/foryou?skip=" + encodeURIComponent(items.slice(-80).map((x) => x.key).join("|"))).catch(() => ({ error: "El servidor no responde" }));
+    busy = false;
+    if (reels !== me) return;
+    $(".wait", list)?.remove();
+    if (!r.items?.length) {
+      end = true;
+      if (items.length) return;
+      const w = el(`<div class="reel wait"><div class="empty">${r.need ? `Esto se hace con lo que has visto, y de momento solo tengo ${r.have === 1 ? "un anime" : r.have + " animes"}. Con ${r.need} ya puedo empezar, y cuantos más, mejor.` : esc(r.error || "Ahora mismo no tengo nada que enseñarte.")}
+        ${r.need ? '<div class="actions" style="justify-content:center;margin-top:20px"><button class="btn primary" data-go="vistos/lista"><span>Pegar mi lista</span></button></div>' : ""}</div></div>`);
+      list.append(w);
+      return;
+    }
+    add(r.items);
+  };
+  const add = (data) => {
+    feed.data.push(...data);
+    for (const x of data) {
+      const v = makeReel(x, () => step(1));
+      items.push(v); list.append(v.node); io.observe(v.node);
+    }
+  };
+  // Sonido: un solo ajuste para todos.
+  const sb = $(".rsound button", box), sv = $(".rsound input", box);
+  me.sound = () => {
+    sb.innerHTML = reelMuted ? SOUND.off : SOUND.on; sb.title = reelMuted ? "Activar sonido (M)" : "Silenciar (M)"; sv.value = reelMuted ? 0 : reelVol;
+    items[on]?.vol?.();
+  };
+  const mute = (m) => { reelMuted = m; keep("monfi.reels.muted", m ? "1" : "0"); me.sound(); };
+  sb.onclick = () => mute(!reelMuted);
+  sv.oninput = () => { reelVol = +sv.value || reelVol; keep("monfi.reels.vol", reelVol); mute(+sv.value === 0); };
+  $(".rback", box).onclick = goBack;
+  const [up, down] = $(".rnav", box).children;
+  up.onclick = () => step(-1); down.onclick = () => step(1);
+  box.onkeydown = (e) => {
+    const k = e.key;
+    if (e.target.tagName === "INPUT") return;
+    if (k === "ArrowDown" || k === "PageDown") step(1);
+    else if (k === "ArrowUp" || k === "PageUp") step(-1);
+    else if (k.toLowerCase() === "m") mute(!reelMuted);
+    else if (k === " " && e.target.tagName !== "BUTTON") items[on]?.pause?.();
+    else if (/^[1-4]$/.test(k)) items[on]?.answer?.(+k - 1);
+    else return;
+    e.preventDefault();
+  };
+  me.sound();
+  box.focus();
+  const old = fresh ? [] : feed.data.slice(feed.i, feed.i + 12);
+  feed = { data: [], i: 0 };
+  if (old.length) { $(".wait", list).remove(); add(old); } else await more();
+}
+const GENRE = { Action: "acción", Adventure: "aventura", Comedy: "comedia", Drama: "drama", Ecchi: "ecchi", Fantasy: "fantasía", Horror: "terror", "Mahou Shoujo": "chicas mágicas", Mecha: "mecha", Music: "música", Mystery: "misterio", Psychological: "psicológico", Romance: "romance", "Sci-Fi": "ciencia ficción", "Slice of Life": "recuentos de la vida", Sports: "deportes", Supernatural: "sobrenatural", Thriller: "thriller" };
+function makeReel(x, next) {
+  const a = x.anime, back = a?.poster || x.roles?.[0]?.image || "";
+  const node = el(`<section class="reel ${x.kind}"><div class="rbg" style="background-image:url('${esc(back)}')"></div><div class="rstage"></div><div class="rinfo"></div><div class="racts"></div></section>`);
+  const stage = $(".rstage", node), info = $(".rinfo", node), acts = $(".racts", node);
+  const r = { node, key: x.key, on() {}, off() {} };
+  const act = (icon, label, fn) => { const b = el(`<button><i>${icon}</i><span>${label}</span></button>`); b.onclick = () => fn(b); acts.append(b); return b; };
+  const IC = { open: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6h-2V7.4l-8.3 8.3-1.4-1.4L16.6 6H14zM5 6h6v2H7v9h9v-4h2v6H5z"/></svg>', no: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 2c1.6 0 3 .5 4.2 1.4L6.4 16.2A7 7 0 0 1 12 5zm0 14c-1.6 0-3-.5-4.2-1.4l9.8-9.8A7 7 0 0 1 12 19z"/></svg>' };
+  if (x.kind === "theme" || x.kind === "guess") {
+    const guess = x.kind === "guess";
+    const v = el(`<video playsinline loop preload="none"></video>`);
+    stage.append(v);
+    if (guess) stage.classList.add("blur");
+    r.vol = () => { v.volume = reelVol; v.muted = reelMuted; };
+    r.pre = () => { v.preload = "auto"; };
+    r.on = () => {
+      r.vol();
+      v.dataset.play = "1";
+      v.play().catch((e) => { if (e.name === "NotAllowedError") { v.muted = true; v.play().catch(() => {}); } });
+    };
+    r.off = () => { v.dataset.play = ""; v.pause(); };
+    r.pause = () => (v.paused ? v.play().catch(() => {}) : v.pause());
+    v.onclick = r.pause;
+    v.dataset.play = "";
+    sturdy(v, x.video, () => { stage.append(el('<div class="rfail">Este vídeo no carga ahora mismo.<br>Baja al siguiente.</div>')); });
+    const song = `<h2>${esc(x.song || (x.type === "OP" ? "Opening" : "Ending"))}</h2>${x.artist ? `<p class="by">${esc(x.artist)}</p>` : ""}
+      <p><b>${esc(a.title)}</b> · ${x.type === "OP" ? "Opening" : "Ending"} ${esc(x.slug.replace(/\D+/g, ""))}${a.score != null ? ` · le pusiste un ${note(a.score)}` : ""}</p>`;
+    const reveal = () => {
+      info.innerHTML = song;
+      act(IC.open, "Ver ficha", () => go("anime/" + a.id));
+    };
+    if (!guess) reveal();
+    else {
+      info.innerHTML = `<h2>¿De qué anime es este ${x.type === "OP" ? "opening" : "ending"}?</h2><div class="opts"></div>`;
+      const btns = x.options.map((o, i) => el(`<button><kbd>${i + 1}</kbd><span>${esc(o)}</span></button>`));
+      $(".opts", info).append(...btns);
+      r.answer = (i) => {
+        if (r.done) return;
+        r.done = true;
+        const ok = x.options[i] === a.title;
+        let streak = 0;
+        try { streak = ok ? +(localStorage.getItem("monfi.reels.streak") || 0) + 1 : 0; } catch (e) { /* nada */ }
+        keep("monfi.reels.streak", streak);
+        btns.forEach((b, j) => { b.disabled = true; if (x.options[j] === a.title) b.classList.add("ok"); else if (j === i) b.classList.add("bad"); });
+        stage.classList.remove("blur");
+        setTimeout(() => {
+          reveal();
+          info.prepend(el(`<p class="verdict ${ok ? "ok" : "bad"}">${ok ? (streak > 1 ? `¡Acertaste! Llevas ${streak} seguidos` : "¡Acertaste!") : "Esta vez no"}</p>`));
+        }, 900);
+      };
+      btns.forEach((b, i) => { b.onclick = () => r.answer(i); });
+    }
+  } else if (x.kind === "voice") {
+    const [first, ...rest] = x.roles;
+    const pic = (q, i) => `<button class="role ${i ? "hid" : ""}" data-i="${i}"><img src="${esc(q.image)}" alt=""><b>${esc(q.character)}</b><span>${esc(q.anime.title)}</span></button>`;
+    stage.append(el(`<div class="roles">${pic(first, 0)}${rest.map((q, i) => pic(q, i + 1)).join("")}</div>`));
+    info.innerHTML = `<h2>Esta voz te suena de más sitios</h2><p>¿Sabes a quién más le ha puesto voz quien hace de <b>${esc(first.character)}</b>? ${rest.length > 1 ? "Son todos de animes que has visto." : "Es de un anime que has visto."}</p>
+      <div class="actions"><button class="btn primary small"><span>Descubrirlo</span></button></div>`;
+    const cards = [...stage.querySelectorAll(".role")];
+    const show = () => {
+      cards.forEach((c, i) => setTimeout(() => c.classList.remove("hid"), i * 160));
+      info.innerHTML = `<div class="who">${x.image ? `<img src="${esc(x.image)}" alt="">` : ""}<div><h2>${esc(x.name)}</h2><p>Le has oído en ${x.total} historias de las que has visto.</p></div></div>`;
+      act(IC.open, "Sus papeles", () => openActor({ id: x.id, name: x.name, image: x.image }));
+      r.pause = null;
+    };
+    $(".btn", info).onclick = show;
+    r.pause = show;
+    cards.forEach((c) => { c.onclick = () => c.classList.contains("hid") ? show() : go("anime/" + x.roles[+c.dataset.i].anime.id); });
+  } else {
+    const soon = a.status === "NOT_YET_RELEASED", airing = a.status === "RELEASING", w = x.why;
+    let f = null;
+    const poster = el(`<div class="rposter"><img src="${esc(a.poster)}" alt=""></div>`);
+    stage.append(poster);
+    const say = (func, args = "") => f?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), "https://www.youtube-nocookie.com");
+    r.vol = () => { say(reelMuted ? "mute" : "unMute"); say("setVolume", [Math.round(reelVol * 100)]); };
+    r.on = () => {
+      if (!a.trailer) return;
+      f = el(`<iframe class="yt" title="Tráiler" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"
+        src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(a.trailer)}?autoplay=1&mute=${reelMuted ? 1 : 0}&playsinline=1&rel=0&loop=1&playlist=${encodeURIComponent(a.trailer)}&enablejsapi=1&origin=${encodeURIComponent(location.origin)}"></iframe>`);
+      f.onload = () => { f?.contentWindow?.postMessage('{"event":"listening","id":1}', "*"); setTimeout(r.vol, 600); };
+      stage.append(f);
+      stage.classList.add("video");
+    };
+    r.off = () => { f?.remove(); f = null; stage.classList.remove("video"); };
+    const tag = x.kind === "soon" ? (airing ? "Nueva temporada en emisión" : "Nueva temporada en camino") : x.kind === "sequel" ? (soon ? "Tiene continuación en camino" : airing ? "La continuación está en emisión" : "Te falta la continuación")
+      : x.kind === "new" ? (soon ? "Próximamente" : "De esta temporada") : "Te puede gustar";
+    const g = (x.genres || []).map((q) => GENRE[q] || q.toLowerCase());
+    const why = x.kind === "soon" ? `Vuelve <b>${esc(w.title)}</b>${w.score != null ? `, que tiene un ${note(w.score)} tuyo` : ", que ya has visto"}.` : x.kind === "sequel" ? `Sigue a <b>${esc(w.title)}</b>${w.score != null ? `, que tiene un ${note(w.score)} tuyo` : ", que ya has visto"}.`
+      : x.kind === "rec" ? `Porque ${w.score != null ? `le pusiste un ${note(w.score)} a` : "has visto"} <b>${esc(w.title)}</b>.`
+      : g.length ? `Es de ${esc(g.join(" y "))}, lo que más ves.` : "";
+    const when = soon && ymd(a.start) ? "Se estrena: " + ymd(a.start) : a.next ? `Ep ${a.next.episode} ${whenAirs(a.next.airingAt)}` : "";
+    info.innerHTML = `<p class="tag">${tag}</p><h2>${esc(a.title)}</h2>${why ? `<p>${why}</p>` : ""}
+      <p class="by">${esc([a.title_en && a.title_en !== a.title ? a.title_en : "", a.format, a.year, a.episodes ? a.episodes + " eps" : "", a.score ? `★ ${(a.score / 10).toFixed(1)}` : "", when].filter(Boolean).join(" · "))}</p>`;
+    const mk = act(MARK_ICON, "Pendiente", async () => { await toggleList(a, false); paint(); });
+    const lt = act(LATER_ICON, "Algún día", async () => { await toggleList(a, true); paint(); });
+    lt.classList.add("line");
+    const paint = () => { mk.classList.toggle("on", inList(a, false)); lt.classList.toggle("on", inList(a, true)); };
+    paint();
+    act(IC.open, "Ver ficha", () => openFromAniList(a));
+    act(IC.no, "No me interesa", async (b) => { b.disabled = true; await api("/api/foryou", { action: "hide", anilist: a.anilist }).catch(() => {}); toast("No volverá a salir", { spin: false }); hideToast(1600); next(); });
+  }
+  return r;
+}
+
 /* ---------- inicio ---------- */
+/* Temporadas nuevas de lo que has visto: en emisión y anunciadas, con su fecha. */
+let soonCache = null, soonFor = "";
+async function soonRow() {
+  if (!soonCache || soonFor !== seenKey) {
+    const r = await api("/api/foryou/soon").catch(() => ({}));
+    if (!r.items) return null;
+    soonCache = r.items; soonFor = seenKey;
+  }
+  if (!soonCache.length) return null;
+  const sec = el('<section class="section"><h2>Vuelven tus series</h2><div class="row"></div></section>');
+  for (const a of soonCache) {
+    const sub = a.status === "RELEASING" ? (a.next ? `Ep ${a.next.episode} ${whenAirs(a.next.airingAt)}` : "En emisión") : ymd(a.start) ? "Se estrena: " + ymd(a.start) : "Anunciada, sin fecha";
+    $(".row", sec).append(card(a, sub, () => openFromAniList(a)));
+  }
+  return withArrows(sec);
+}
 let discoverCache = null, genre = null;
 async function home() {
+  const seq = routeSeq;
   view.innerHTML = '<div class="empty">Cargando…</div>';
   const d = discoverCache || await api("/api/discover").catch(() => ({ sections: [] }));
+  if (seq !== routeSeq) return; // ya estás en otra pantalla
   if (d.sections?.length) discoverCache = d;
   view.innerHTML = "";
   const secs = d.sections || [];
@@ -292,6 +818,9 @@ async function home() {
   const main = secs.filter((s) => !s.key.startsWith("g_"));
   const genres = secs.filter((s) => s.key.startsWith("g_"));
   view.append(seasonTip(true));
+  const slot = el("<div></div>");
+  view.append(slot);
+  soonRow().then((r) => { if (r) slot.replaceWith(r); }).catch(() => {});
   for (const s of main) view.append(row(s));
   if (!genres.length) return;
   genre = genre && genres.some((g) => g.key === genre) ? genre : genres[0].key;
@@ -303,7 +832,9 @@ async function home() {
       return b;
     }));
     const g = genres.find((x) => x.key === genre);
-    $(".slot", gsec).replaceChildren(grid(g.items));
+    const all = el(`<div class="actions more"><button class="btn ghost small"><span>Ver todos los de ${esc(g.title)}</span></button></div>`);
+    $("button", all).onclick = () => go("search?genre=" + ({ slice: "slice-of-life", scifi: "science-fiction" }[g.key.slice(2)] || g.key.slice(2)));
+    $(".slot", gsec).replaceChildren(grid(g.items), all);
   };
   paint();
   view.append(gsec);
@@ -339,7 +870,9 @@ function grid(items) {
   return g;
 }
 async function homeFallback() {
-  const t = await api("/api/search?q=");
+  const seq = routeSeq, t = await api("/api/search?q=");
+  if (seq !== routeSeq) return;
+  if (!t.results?.length) { view.replaceChildren(failBox(t.error || "No me llega nada de internet ahora mismo.", route)); return; }
   mosaic((t.results || []).map((a) => a.poster));
   const sec = el('<section class="section"><h2>Populares</h2><div class="grid"></div></section>');
   for (const a of t.results || []) $(".grid", sec).append(card(a, [a.year, a.subtype].filter(Boolean).join(" · ")));
@@ -371,7 +904,8 @@ const FILTERS = [
   ["sort", "Orden", [["", "Relevancia"], ["popular", "Más populares"], ["rating", "Mejor valorados"], ["new", "Más nuevos"]]],
 ];
 const searchRoute = (p) => { const s = new URLSearchParams([...p].filter(([, v]) => v)).toString(); return "search" + (s ? "?" + s : ""); };
-let searchTimer, searchSeq = 0;
+let searchTimer, searchSeq = 0, searchMore = null;
+const searchCache = new Map(); // lo ya cargado de cada búsqueda: al volver de una ficha sigues donde estabas
 async function searchView(p) {
   const q = p.get("q") || "";
   if ($("#q").value.trim() !== q) $("#q").value = q;
@@ -392,12 +926,48 @@ async function searchView(p) {
   const sec = el(`<section class="section"><h2>${q ? "Resultados" : any ? "Explorar" : "Lo más popular"}</h2><div class="grid"><div class="empty">Buscando…</div></div></section>`);
   view.append(sec);
   const qs = new URLSearchParams(p); if (!any) qs.set("sort", "popular");
-  const r = await api("/api/search?" + qs.toString()).catch(() => ({ results: [], error: "El servidor no responde" }));
-  if (seq !== searchSeq) return;
-  const g = $(".grid", sec);
+  const key = qs.toString();
+  const get = (offset) => { qs.set("offset", offset); return api("/api/search?" + qs).catch(() => ({ results: [], error: "El servidor no responde" })); };
+  let st = searchCache.get(key);
+  if (!st || Date.now() - st.at > 15 * 60000) {
+    const r = await get(0);
+    if (seq !== searchSeq) return;
+    if (!r.results?.length) { $(".grid", sec).replaceWith(el(`<div class="empty">${esc(r.error || "Nada por aquí. Prueba con el título en romaji o en inglés, o quita algún filtro.")}</div>`)); return; }
+    st = { at: Date.now(), items: r.results, next: r.next, total: r.total };
+    if (searchCache.size > 20) searchCache.clear();
+    searchCache.set(key, st);
+  }
+  const g = $(".grid", sec), foot = el('<div class="actions more"></div>');
+  const add = (items) => { for (const a of items) g.append(card(a, [a.year, a.subtype, a.episodes ? a.episodes + " eps" : ""].filter(Boolean).join(" · "))); };
   g.innerHTML = "";
-  if (!r.results?.length) { g.replaceWith(el(`<div class="empty">${esc(r.error || "Nada por aquí. Prueba con el título en romaji o en inglés, o quita algún filtro.")}</div>`)); return; }
-  for (const a of r.results) g.append(card(a, [a.year, a.subtype, a.episodes ? a.episodes + " eps" : ""].filter(Boolean).join(" · ")));
+  add(st.items);
+  if (st.total) $("h2", sec).append(el(`<small class="count">${st.total.toLocaleString("es-ES")} ${st.total === 1 ? "anime" : "animes"}</small>`));
+  if (!st.next) return;
+  sec.append(foot);
+  // Al acercarte al final se carga la siguiente tanda; si falla, queda el botón.
+  let busy = false;
+  const load = async () => {
+    if (busy || !st.next) return;
+    busy = true;
+    foot.innerHTML = '<span class="hint">Cargando más…</span>';
+    const r = await get(st.next);
+    busy = false;
+    if (!foot.isConnected) return;
+    if (r.error) {
+      foot.innerHTML = '<button class="btn ghost small"><span>No ha cargado. Reintentar</span></button>';
+      foot.firstChild.onclick = load;
+      return;
+    }
+    const have = new Set(st.items.map((a) => a.id)), fresh = r.results.filter((a) => !have.has(a.id));
+    st.items.push(...fresh); st.next = r.next;
+    add(fresh);
+    foot.innerHTML = "";
+    if (!st.next) { searchMore.disconnect(); foot.remove(); return; }
+    searchMore.unobserve(foot); searchMore.observe(foot); // si aún se ve el final, otra tanda
+  };
+  searchMore?.disconnect();
+  searchMore = new IntersectionObserver((e) => { if (e.at(-1).isIntersecting) load(); }, { rootMargin: "900px 0px" });
+  searchMore.observe(foot);
 }
 function searchFromBox(push) {
   const onSearch = location.hash.startsWith("#search");
@@ -413,9 +983,11 @@ $("#filterBtn").onclick = () => searchFromBox(false);
 let current = null, page = 0;
 const isMovieA = (a) => a.subtype === "movie";
 async function openAnime(id) {
+  const seq = routeSeq;
   view.innerHTML = '<div class="empty">Cargando…</div>';
   const a = await api("/api/anime/" + id);
-  if (a.error) { view.innerHTML = `<div class="empty">${esc(a.error)}</div>`; return; }
+  if (seq !== routeSeq) return; // le has dado a Atrás mientras cargaba
+  if (a.error) { view.replaceChildren(failBox(a.error, route)); return; }
   current = a; marking = false;
   const next = a.progress?.next;
   page = next ? Math.floor((next - 1) / PAGE) : 0;
@@ -444,6 +1016,8 @@ async function openAnime(id) {
   view.append(el('<div id="extra"></div>'));
   paintProgress();
   loadExtra(a);
+  // Si te quedas en la ficha, se va mirando qué torrents van del episodio que te toca.
+  setTimeout(() => { if (current === a && location.hash.includes(a.id)) api("/api/warm", { kitsu_id: String(a.id), ep: next || 1 }).catch(() => {}); }, 2500);
 }
 
 /* ---------- ficha: precuela/secuela, información y voces (AniList) ---------- */
@@ -486,6 +1060,9 @@ function sagaBox(i) {
       const b = el(`<button class="sgi">${x.poster ? `<img src="${esc(x.poster)}" alt="">` : '<div class="skel"></div>'}
         <div><b>${esc(x.title)}</b><span>${esc([x.format || KIND[x.subtype], x.year, x.episodes ? x.episodes + " eps" : ""].filter(Boolean).join(" · "))}</span>
         ${st ? `<span class="${st}"> · ${esc(x.status_txt)}</span>` : ""}</div></button>`);
+      b.anime = x;
+      $("div:not(.skel)", b).append(el(SEEN_TAG));
+      paintSeen(b);
       b.onclick = () => openRel(x);
       s.append(b);
     }
@@ -602,12 +1179,15 @@ async function openActor(va) {
   d.append(btn);
 }
 function paintMarkBtn() {
-  const b = $("#markBtn");
-  if (!b || !current) return;
-  const on = !!pendingOf(current);
-  b.classList.toggle("on", on);
-  $("span", b).textContent = on ? "En pendientes" : "Pendiente";
-  b.title = on ? "Quitar de pendientes" : "Apuntar para verlo más adelante";
+  if (!current) return;
+  for (const [id, later, off, on] of [["#markBtn", false, "Pendiente", "En pendientes"], ["#laterBtn", true, "Algún día", "En algún día"]]) {
+    const b = $(id);
+    if (!b) continue;
+    const is = inList(current, later);
+    b.classList.toggle("on", is);
+    $("span", b).textContent = is ? on : off;
+    b.title = is ? "Quitar de la lista" : later ? "Me interesa, pero sin prisa" : "Lo quiero ver pronto";
+  }
 }
 
 /* Progreso de la ficha: resumen, botones y estado de cada episodio. */
@@ -638,6 +1218,11 @@ function paintProgress() {
       <label>Voy por el episodio <input type="number" min="0" ${total ? `max="${total}"` : ""} value="${p.watched || ""}" placeholder="nº"></label>
       <button class="btn ghost small" data-a="upto">Guardar</button>
       ${p.watched || p.resume ? '<button class="link" data-a="reset">Reiniciar progreso</button>' : ""}</div>`}`;
+  if (p.watched || p.eps?.["0"]?.done) {
+    const r = rateBox(a.id, p.score);
+    r.addEventListener("rated", (e) => { p.score = e.detail; });
+    $(".ph", box).append(r);
+  }
   if (!movie) {
     $('[data-a="upto"]', box).onclick = () => {
       const n = +$("input", box).value;
@@ -670,12 +1255,14 @@ function paintProgress() {
     main.onclick = () => play(a.id, ep);
     act.append(main);
   }
-  const pick = el('<button class="btn ghost">Elegir torrent</button>');
+  const pick = el('<button class="btn ghost">Elegir versión</button>');
   pick.onclick = () => openEpisode(movie ? null : ep || 1);
   act.append(pick);
   const mb = el(`<button class="btn ghost mark" id="markBtn">${MARK_ICON}<span></span></button>`);
-  mb.onclick = () => togglePending(a);
-  act.append(mb);
+  mb.onclick = () => toggleList(a, false);
+  const lb = el(`<button class="btn ghost mark line" id="laterBtn">${LATER_ICON}<span></span></button>`);
+  lb.onclick = () => toggleList(a, true);
+  act.append(mb, lb);
   paintMarkBtn();
   if (!movie) renderEpisodes();
 }
@@ -769,8 +1356,8 @@ async function openEpisode(ep) {
   d.innerHTML = `<div class="dh"><h3>${label}<small>${esc(a.title)}</small></h3><button class="close" aria-label="Cerrar">✕</button></div>
     <div class="epstate ${st}"><b>${stTxt}</b><span class="marks"></span></div>
     <div class="actions" style="margin-top:14px" id="dActs"></div>
-    <p class="hint">Automático elige el mejor torrent según tus opciones. Si prefieres otro, elígelo abajo.</p>
-    <h2 style="margin-top:22px">Torrents</h2><div class="list"><div class="empty"><div class="spin" style="margin:0 auto 10px"></div>Buscando en Nyaa, nekoBT y Torrentio y comprobando el debrid…</div></div>`;
+    <p class="hint">Normalmente basta con ese botón: elige solo la mejor versión. Si no te convence la que sale, aquí tienes las demás.</p>
+    <h2 style="margin-top:22px">Todas las versiones</h2><div class="list"><div class="empty"><div class="spin" style="margin:0 auto 10px"></div>Buscando y comprobando cuáles funcionan…</div></div>`;
   d.hidden = false; $("#scrim").hidden = false; d.scrollTop = 0;
   $(".close", d).onclick = closeDrawer;
   const acts = $("#dActs", d);
@@ -781,7 +1368,7 @@ async function openEpisode(ep) {
     s0.onclick = () => { closeDrawer(); play(a.id, ep, null, true); };
     acts.append(c, s0);
   } else {
-    const c = el(`<button class="btn primary">${PLAY_ICON}<span>Ver ${ep ? "ep " + ep : ""} (automático)</span></button>`);
+    const c = el(`<button class="btn primary">${PLAY_ICON}<span>Ver ${ep ? "ep " + ep : ""}</span></button>`);
     c.onclick = () => { closeDrawer(); play(a.id, ep, null, st === "done"); };
     acts.append(c);
   }
@@ -833,7 +1420,7 @@ function renderTorrents(d, a, ep, r, st) {
     $("button", it).onclick = () => { closeDrawer(); play(a.id, ep, s.infohash, st === "done"); };
     list.append(it);
   }
-  if (!streams.length || list.childElementCount === (r.probing ? 1 : 0)) list.append(el(`<div class="empty">${esc(r.error || "No hay torrents para este episodio.")}</div>`));
+  if (!streams.length || list.childElementCount === (r.probing ? 1 : 0)) list.append(el(`<div class="empty">${esc(r.error || "No encuentro este episodio. Si acaba de salir, suele tardar unas horas.")}</div>`));
   $(".legend", d).innerHTML = `
     <span><i class="dot cached"></i>Listo al instante</span><span><i class="dot unknown"></i>Sin comprobar</span>
     <span><i class="dot not_cached"></i>No en caché</span><span><i class="dot blocked"></i>Bloqueado</span>
@@ -842,9 +1429,10 @@ function renderTorrents(d, a, ep, r, st) {
 
 /* ---------- reproducir ---------- */
 let polling = null;
-function toast(text, { spin = true, err = false, pct = null } = {}) {
+function toast(text, { spin = true, err = false, pct = null, help = false } = {}) {
   const t = $("#toast");
   t.hidden = false; t.classList.toggle("err", err);
+  $("#toastHelp").hidden = !err || !help || REMOTE;
   $("#toastSpin").className = "spin" + (spin ? "" : " done");
   $("#toastText").textContent = text;
   const bar = $("#toastBar");
@@ -856,16 +1444,18 @@ const hideToast = (ms) => { clearTimeout(hideTimer); hideTimer = setTimeout(() =
 async function play(kitsuId, ep, infohash, fromStart = false) {
   if (REMOTE) return remotePlay(kitsuId, ep, infohash, fromStart);
   clearTimeout(hideTimer);
-  toast("Buscando el mejor torrent en Nyaa, nekoBT y Torrentio…");
+  toast("Buscando el episodio…");
   clearInterval(polling);
   polling = setInterval(poll, 1200);
-  const r = await api("/api/play", { kitsu_id: kitsuId, ep, infohash, from_start: fromStart });
-  if (!r.ok) { clearInterval(polling); toast(r.error || "No se pudo reproducir", { spin: false, err: true }); hideToast(7000); return; }
+  const seq = ++playSeq;
+  const r = await api("/api/play", { kitsu_id: kitsuId, ep, infohash, from_start: fromStart }).catch((e) => ({ error: e.message }));
+  if (seq !== playSeq) return;  // has abierto otro mientras tanto
+  if (!r.ok) { clearInterval(polling); toast(r.error || "No se pudo reproducir", { spin: false, err: true, help: true }); hideToast(20000); return; }
   resumedAt = r.start || null;
   rail();
   refreshProgress();
 }
-let resumedAt = null;
+let resumedAt = null, playSeq = 0;
 /* Al volver a la app (tras ver algo en MPV), el progreso se actualiza solo. */
 addEventListener("focus", () => { rail(); refreshProgress(); });
 setInterval(() => { if (document.visibilityState === "visible") refreshProgress(); }, 15000);
@@ -877,9 +1467,10 @@ const SUBS = {
   none: ["sin subtítulos en español para este vídeo", false],
 };
 async function poll() {
-  const s = await api("/api/status");
+  const seq = playSeq, s = await api("/api/status").catch(() => null);
+  if (!s || seq !== playSeq) return;
   setAI(s.ai);
-  if (s.stage === "error") { clearInterval(polling); toast(s.text, { spin: false, err: true }); hideToast(7000); return; }
+  if (s.stage === "error") { clearInterval(polling); toast(s.text || "No se pudo reproducir", { spin: false, err: true, help: true }); hideToast(20000); return; }
   if (s.stage !== "playing") { toast(s.text || "Preparando…"); return; }
   const [txt, busy] = SUBS[s.subs] || ["abriendo en MPV…", true];
   toast(`▶ ${s.title}${resumedAt ? ` (desde el ${clock(resumedAt)})` : ""} — ${txt}`, { spin: busy, pct: s.subs === "translating" ? (s.progress ?? 0) : null });
@@ -894,13 +1485,17 @@ const OPTS = [
   ["spanish", "Español preferido", "Qué pista elegir cuando el vídeo trae varias.", [["castellano", "Castellano"], ["latino", "Latino"], ["any", "Me da igual"]]],
   ["translator", "Traductor", "Si no hay subs en español, quién traduce los ingleses.", [["auto", "Automático"], ["local", "IA local"], ["deepl", "DeepL"], ["off", "No traducir"]]],
 ];
+let advOpen = false;
 async function settingsView() {
   const r = await api("/api/settings");
   PREFS = r.settings;
   view.innerHTML = "";
   view.append(el('<button class="back" data-go="home">◀ Inicio</button>'));
   view.append(el('<h2>Opciones</h2>'));
-  const p = el('<div class="panel"><h3>Qué ver y cómo</h3><p>Se aplican al botón «Ver» (elección automática).</p></div>');
+  const p = el('<div class="panel"><h3>Cómo quieres verlo</h3><p>Así ya funciona bien: cámbialo solo si quieres otra cosa.</p></div>');
+  const adv = el('<details class="adv"><summary>Más opciones</summary></details>');
+  adv.open = advOpen;
+  adv.ontoggle = () => { advOpen = adv.open; };
   const save = async (patch) => { PREFS = (await api("/api/settings", patch)).settings; paintWait(); settingsView(); };
   for (const [key, label, help, choices] of OPTS) {
     const f = el(`<div class="field"><label>${label}<small>${help}</small></label><div class="seg"></div></div>`);
@@ -909,44 +1504,41 @@ async function settingsView() {
       b.onclick = () => save({ [key]: v });
       $(".seg", f).append(b);
     }
-    p.append(f);
+    (["max_res", "spanish"].includes(key) ? p : adv).append(f);
   }
-  const sw = (key, label, help) => {
+  const sw = (key, label, help, box = p) => {
     const f = el(`<div class="field"><label>${label}<small>${help}</small></label><div><button class="switch ${PREFS[key] ? "on" : ""}" aria-label="${label}"></button></div></div>`);
     $(".switch", f).onclick = () => save({ [key]: !PREFS[key] });
-    p.append(f);
+    box.append(f);
   };
   sw("wait_subs", "Esperar los subtítulos en español", "MPV se abre en pausa y arranca solo cuando están (traducidos, sincronizados o los del vídeo). Espacio para ver ya.");
   if (!REMOTE) sw("auto_next", "Siguiente episodio automático", "Al acabar, MPV pasa solo al siguiente en la misma ventana. En los últimos segundos sale una tarjeta: Enter para verlo ya, Esc para quedarte. Mayús+N lo pone en cualquier momento.");
   sw("audio_es", "Audio en español primero", "Pone delante los torrents con doblaje en español (lo saben los de nekoBT) y MPV usa ese audio. Con doblaje no espera a los subtítulos.");
-  sw("packs", "Permitir packs", "Temporadas completas (batch) en la elección automática.");
-  sw("show_unplayable", "Ver también lo no disponible", "En «Elegir torrent», enseñar lo bloqueado o que no está en caché.");
+  sw("packs", "Permitir packs", "Temporadas completas (batch) en la elección automática.", adv);
+  sw("show_unplayable", "Ver también lo no disponible", "En «Elegir versión», enseñar lo bloqueado o que no está en caché.", adv);
   const size = el(`<div class="field"><label>Tamaño máximo por episodio<small>En GB. 0 = sin límite (los packs no cuentan).</small></label><div><input type="number" min="0" max="500" step="0.5" value="${PREFS.max_size_gb}"></div></div>`);
   $("input", size).onchange = (e) => save({ max_size_gb: +e.target.value || 0 });
-  p.append(size);
+  adv.append(size);
+  p.append(adv);
   view.append(p);
   if (REMOTE) return;
+  const bad = el('<div class="panel"><h3>¿Algo no funciona?</h3><p>Miro qué falla, te digo cómo arreglarlo y te preparo un informe para quien te ayude.</p><div class="actions" style="margin:0"><button class="btn primary small"><span>Algo falla</span></button><button class="btn ghost small"><span>Reiniciar MonfiAnime</span></button></div></div>');
+  const [b1, b2] = bad.querySelectorAll(".btn");
+  b1.onclick = openReport; b2.onclick = restartApp;
+  view.append(bad);
   view.append(await remotePanel());
   view.append(await syncPanel());
   const ai = r.ai || {};
   view.append(el(`<div class="panel"><h3>Cuentas, IA y requisitos</h3>
     <p>Traductores disponibles: <b>${esc((r.translators || []).join(", ") || "ninguno")}</b>${ai.available ? ` · IA local: <b>${esc(ai.model)}</b>` : " · IA local no instalada"}.</p>
     <button class="btn primary small" data-go="setup"><span>Abrir el asistente de configuración</span></button></div>`));
-  const rs = el(`<div class="panel"><h3>Si algo se queda colgado</h3>
-    <p>Reinicia el servidor de MonfiAnime (tarda unos segundos; la app se recarga sola).</p>
-    <button class="btn ghost small"><span>Reiniciar MonfiAnime</span></button></div>`);
-  $("button", rs).onclick = async (e) => {
-    e.currentTarget.disabled = true;
-    toast("Reiniciando MonfiAnime…");
-    await api("/api/restart", {}).catch(() => {});
-    for (let i = 0; i < 40; i++) {
-      await sleep(1500);
-      try { if ((await fetch("/health")).ok) { location.reload(); return; } } catch (err) { /* aún no */ }
-    }
-    toast("No vuelve a arrancar: mira logs\\addon.log", { spin: false, err: true });
-  };
-  view.append(rs);
   view.append(await updatePanel());
+}
+async function restartApp() {
+  lock({ title: "Reiniciando", text: "Son unos segundos. No cierres la app." });
+  await api("/api/restart", {}).catch(() => {});
+  if (await serverBack()) location.reload();
+  else lock({ title: "Algo no va bien", text: NO_ANSWER, buttons: [["Reintentar", () => location.reload()]] });
 }
 
 /* ---------- actualizaciones ---------- */
@@ -979,10 +1571,10 @@ async function runUpdate(btn) {
     let s;
     try { s = await api("/api/update/status"); } catch (e) { s = null; }
     const j = s?.job || {};
-    if (j.state === "error") { toast(j.step, { spin: false, err: true }); if (btn) btn.disabled = false; return; }
-    if (j.state === "running") toast(j.step, { pct: j.pct });
+    if (j.state === "error") { unlock(); toast(j.step, { spin: false, err: true }); if (btn) btn.disabled = false; return; }
+    if (j.state === "running") lock({ title: "Actualizando", text: "No cierres la app ni apagues el PC.", items: [{ id: "upd", label: "MonfiAnime", state: "running", step: j.step, pct: j.pct }] });
     if (!s || j.state === "done") {
-      toast("Actualizado. Reiniciando MonfiAnime…");
+      lock({ title: "Actualizado", text: "Reiniciando. Son unos segundos." });
       for (let k = 0; k < 40; k++) {
         await sleep(1500);
         try { const h = await api("/api/update/status"); if (!h.job?.state) { location.reload(); return; } } catch (e) { /* reiniciando */ }
@@ -1000,146 +1592,242 @@ async function updateNotice() {
   document.body.append(n);
 }
 
+/* ---------- pantalla de espera: tapa la app entera mientras se instala o se reinicia ---------- */
+let lockEl = null;
+function lock({ title, text = "", items = [], buttons = [] }) {
+  if (!lockEl) {
+    lockEl = el('<div class="lock" role="alertdialog" aria-modal="true" aria-live="polite"><div class="lbox"></div></div>');
+    document.body.append(lockEl);
+    document.querySelectorAll("header.top, .layout, #drawer, #scrim").forEach((x) => { x.inert = true; });
+    document.activeElement?.blur?.();
+  }
+  const box = $(".lbox", lockEl), busy = items.some((x) => ["queued", "running"].includes(x.state)) || (!items.length && !buttons.length);
+  // Se repinta solo lo que cambia: si no, la barra da saltos.
+  const key = JSON.stringify([title, text, items.map((x) => [x.id, x.state]), buttons.map((b) => b[0])]);
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.replaceChildren(el(`<img class="${busy ? "beat" : ""}" src="/app/logo.svg?v=4" alt="">`), el(`<h2>${esc(title)}</h2>`), el(`<p>${text}</p>`),
+      ...items.map((x) => el(`<div class="job ${x.state}" data-id="${x.id}"><div class="jh"><b>${esc(x.label)}</b><strong></strong></div><div class="jbar"><i></i></div><span></span></div>`)));
+    if (buttons.length) {
+      const d = el('<div class="actions"></div>');
+      buttons.forEach(([label, fn, ghost]) => { const b = el(`<button class="btn ${ghost ? "ghost" : "primary"}"><span>${esc(label)}</span></button>`); b.onclick = fn; d.append(b); });
+      box.append(d);
+    }
+  }
+  for (const x of items) {
+    const j = $(`[data-id="${x.id}"]`, box);
+    $("strong", j).textContent = x.state === "done" ? "✓" : x.state === "error" ? "✗" : x.state === "running" && x.pct ? x.pct + " %" : "";
+    $("i", j).style.width = (x.state === "done" ? 100 : x.pct || 0) + "%";
+    $("span", j).textContent = x.step;
+  }
+}
+function unlock() {
+  lockEl?.remove(); lockEl = null;
+  document.querySelectorAll("header.top, .layout, #drawer, #scrim").forEach((x) => { x.inert = false; });
+}
+/* Espera a que el servidor vuelva tras un reinicio (primero tiene que haberse ido). */
+async function serverBack() {
+  await sleep(2500);
+  for (let i = 0; i < 60; i++) {
+    try { if ((await fetch("/health")).ok) return true; } catch (e) { /* reiniciando */ }
+    await sleep(1000);
+  }
+  return false;
+}
+const NO_ANSWER = "MonfiAnime no contesta. Ciérralo, reinicia el PC y vuelve a abrirlo: seguirá por donde iba.";
+/* Sigue la instalación hasta el final. Vale también si se cierra la app a medias y se vuelve a abrir. */
+async function watchInstall() {
+  let lost = 0;
+  for (;;) {
+    $("#toastHelp").onclick = openReport;
+  const s = await api("/api/setup/status").catch(() => null);
+    if (!s) {
+      if (++lost > 60) { lock({ title: "Algo no va bien", text: NO_ANSWER, buttons: [["Reintentar", () => { unlock(); watchInstall(); }]] }); return; }
+      await sleep(1500);
+      continue;
+    }
+    lost = 0;
+    const { items, active } = s.install || { items: [], active: false };
+    if (active) {
+      lock({ title: "Instalando", items, text: "No hace falta que toques nada. Puede tardar un buen rato, según tu internet.<br><b>No apagues el PC.</b> Puedes minimizar esta ventana y hacer otras cosas." });
+      await sleep(1000);
+      continue;
+    }
+    const bad = items.filter((x) => x.state === "error");
+    const finish = () => { unlock(); step = 0; go("", { replace: true }); location.reload(); };
+    if (!bad.length) lock({ title: "¡Todo listo!", text: "Ya puedes buscar un anime y darle a «Ver».", items, buttons: [["Empezar", finish]] });
+    else {
+      const again = async () => { await api("/api/setup/finish", Object.fromEntries(bad.map((x) => [x.id, true]))).catch(() => {}); lockEl.querySelector(".lbox").dataset.key = ""; await sleep(400); watchInstall(); };
+      const mpv = bad.some((x) => x.id === "mpv");
+      lock({ title: "Falta algo", items, buttons: [["Reintentar", again], mpv ? ["Ya tengo MPV", () => { unlock(); step = 0; pick.mpv = "own"; go("setup", { replace: true }); }, true] : ["Seguir sin eso", finish, true]],
+        text: mpv ? "Sin reproductor no se pueden ver los episodios." : "Puedes usar la app sin el traductor: los subtítulos en español que ya existen funcionan igual." });
+    }
+    return;
+  }
+}
+
 /* ---------- asistente de configuración ---------- */
-let step = 0;
-const STEPS = ["Bienvenida", "Requisitos", "Debrid", "Subtítulos e IA", "Listo"];
+let step = 0, pending = {};
+const pick = { mpv: "", ai: null }; // lo elegido: mpv "install" | "own"; ai sí/no
+const STEPS = ["Tu PC", "Tu cuenta", "Subtítulos", "Instalar"];
+function alertField(msg) { toast(msg, { spin: false, err: true }); hideToast(6000); }
 async function setupView() {
   const s = await api("/api/setup/status");
+  if (s.install?.active) return watchInstall();
+  if (!pick.mpv) pick.mpv = s.mpv ? "own" : "install";
+  if (pick.ai === null) pick.ai = !!s.suggested_model;
+  const needMpv = !s.mpv && pick.mpv === "install", needAi = pick.ai && !!s.suggested_model && !s.model_installed;
   view.innerHTML = "";
-  if (s.configured) view.append(el('<button class="back" data-go="settings">◀ Opciones</button>'));
-  view.append(el('<h2>Configuración</h2>'));
-  const bar = el('<div class="steps"></div>');
-  STEPS.forEach((t, i) => bar.append(el(`<span class="${i === step ? "on" : i < step ? "done" : ""}">${i + 1}. ${t}</span>`)));
-  view.append(bar);
-  const p = el('<div class="panel"></div>');
-  view.append(p);
-  const nav = (back, next, label = "Siguiente") => {
-    const d = el('<div class="actions"></div>');
-    if (back) { const b = el('<button class="btn ghost small"><span>Atrás</span></button>'); b.onclick = () => { step--; setupView(); }; d.append(b); }
-    if (next) { const b = el(`<button class="btn primary small"><span>${label}</span></button>`); b.onclick = next; d.append(b); }
+  const w = el(`<div class="wiz"><img class="wlogo" src="/app/logo.svg?v=4" alt=""><ol class="wsteps">${STEPS.map((t, i) => `<li class="${i === step ? "on" : i < step ? "done" : ""}"><i>${i < step ? "✓" : i + 1}</i>${t}</li>`).join("")}</ol><div class="wbody"></div></div>`);
+  const p = $(".wbody", w);
+  view.append(w);
+  scrollTo(0, 0);
+  const nav = (label, next) => {
+    const d = el('<div class="wnav"></div>');
+    if (step) { const b = el('<button class="btn ghost"><span>Atrás</span></button>'); b.onclick = () => { step--; setupView(); }; d.append(b); }
+    else if (s.configured) { const b = el('<button class="btn ghost"><span>Salir</span></button>'); b.onclick = () => go("settings", { replace: true }); d.append(b); }
+    const b = el(`<button class="btn primary"><span>${label}</span></button>`);
+    b.onclick = async () => { b.disabled = true; try { if (await next() !== false) { step++; setupView(); } } finally { b.disabled = false; } };
+    d.append(b);
     p.append(d);
   };
-  const check = (ok, title, detail, optional) => el(`<div class="check ${ok ? "ok" : optional ? "opt" : "no"}"><b>${ok ? "✓" : optional ? "!" : "✗"}</b><span>${title}<small>${detail}</small></span></div>`);
+  const line = (state, title, detail) => el(`<div class="wline ${state}"><i>${{ ok: "✓", no: "✗", opt: "–", todo: "↓" }[state]}</i><div><b>${title}</b><span>${detail}</span></div></div>`);
+  const g = s.gpu || {}, gpuName = g.name ? `${esc(g.name)}, ${Math.round(g.vram_mb / 1024)} GB` : "";
 
   if (step === 0) {
-    p.append(el(`<div><h3>Bienvenido a MonfiAnime</h3>
-      <p>Buscas un anime, pulsas «Ver» y se abre en MPV con subtítulos en español: los del vídeo, unos sincronizados o una traducción hecha por IA.</p>
-      <p>Necesitas: Windows 10/11, una cuenta <b>premium de Real-Debrid</b> (o TorBox) y, para traducir con IA en tu PC, una <b>NVIDIA con 6 GB de VRAM o más</b> (con 16 GB, el modelo grande). Sin gráfica así se puede traducir con DeepL (gratis hasta 1 millón de caracteres).</p></div>`));
-    nav(false, () => { step = 1; setupView(); }, "Empezar");
+    p.append(el(`<div><h2>${s.configured ? "Configuración" : "Bienvenido a MonfiAnime"}</h2><p>${s.configured ? "Cambia lo que quieras; lo demás se queda como está." : "Son cuatro pasos y casi todo se instala solo. Lo único que tienes que traer es tu cuenta de Real-Debrid o TorBox."}</p></div>`));
+    if (!s.ffmpeg) p.append(line("no", "Falta una pieza (ffmpeg)", "Cierra la app y vuelve a ejecutar «Instalar MonfiAnime.bat»: lo pone él."));
+    p.append(el("<h3>Reproductor</h3>"));
+    if (s.mpv && !pending.mpv_path) p.append(line("ok", "MPV ya está instalado", esc(s.mpv)));
+    const opts = el('<div class="wopts"></div>');
+    for (const [k, t, d] of [["install", "Instalar el reproductor", "Recomendado. Trae mejora de imagen para anime y los atajos de subtítulos."], ["own", s.mpv ? "Usar el que tengo" : "Ya tengo MPV", s.mpv ? "No se toca nada." : "Dime dónde está tu mpv.exe."]]) {
+      if (s.mpv && k === "install") continue;
+      const b = el(`<button class="wopt ${pick.mpv === k ? "on" : ""}" aria-pressed="${pick.mpv === k}"><b>${t}</b><span>${d}</span></button>`);
+      b.onclick = () => { pick.mpv = k; setupView(); };
+      opts.append(b);
+    }
+    if (!s.mpv) p.append(opts);
+    if (pick.mpv === "own") {
+      const f = el(`<label class="wfield"><b>Ruta de mpv.exe</b><input id="mpvPath" spellcheck="false" placeholder="${esc(s.mpv || "C:\\ruta\\a\\mpv.exe")}" value="${esc(pending.mpv_path || "")}"></label>`);
+      if (s.mpv) { const d = el("<details class='wmore'><summary>Usar otro MPV</summary></details>"); d.append(f); p.append(d); } else p.append(f);
+    }
+    nav(s.configured ? "Siguiente" : "Empezar", () => {
+      const v = $("#mpvPath")?.value.trim().replace(/^"|"$/g, "");
+      delete pending.mpv_path;
+      if (v) {
+        if (!/mpv\.exe$/i.test(v)) { alertField("La ruta tiene que acabar en mpv.exe"); return false; }
+        pending.mpv_path = v;
+      } else if (pick.mpv === "own" && !s.mpv) { alertField("Pon la ruta de tu mpv.exe o elige instalarlo."); return false; }
+    });
   } else if (step === 1) {
-    const c = el('<div class="checks"></div>');
-    const g = s.gpu || {};
-    c.append(check(!!s.suggested_model, "Gráfica para la IA local",
-      g.name ? `${g.name} · ${Math.round(g.vram_mb / 1024)} GB → ${s.suggested_model ? "modelo " + s.suggested_model : "no llega (usarás DeepL)"}` : "No se detecta una NVIDIA (usarás DeepL)", true));
-    c.append(check(s.ffmpeg, "ffmpeg", s.ffmpeg ? "Instalado" : "Falta: lo instala el instalador (vuelve a ejecutarlo)"));
-    c.append(check(s.alass, "alass (sincronizar subtítulos)", s.alass ? "Instalado" : "Falta: lo instala el instalador", true));
-    const mpvRow = check(!!s.mpv, "MPV (reproductor)", s.mpv || "No encontrado");
-    c.append(mpvRow);
-    p.append(el("<h3>Requisitos del PC</h3>"), c);
-    const f = el(`<div class="field"><label>Ruta de MPV<small>Si ya tienes uno (portable o con tu configuración), pon aquí su mpv.exe.</small></label><div><input id="mpvPath" placeholder="${esc(s.mpv || "C:\\ruta\\a\\mpv.exe")}"></div></div>`);
-    p.append(f);
-    c.append(check(s.mpv_profile, "Configuración de anime para MPV",
-      s.mpv_own ? "La de MonfiAnime (Anime4K, menú, atajos de subtítulos)"
-        : s.mpv_portable ? "Usando la de tu MPV portable" : "Falta: se instala con el botón de abajo", true));
-    if (!s.mpv || !s.mpv_own) {
-      const label = !s.mpv ? "Instalar MPV (con configuración de anime)"
-        : "Usar la configuración de anime de MonfiAnime (tu MPV y tu config no se tocan)";
-      const b = el(`<button class="btn ghost small"><span>${label}</span></button>`);
-      b.onclick = async () => { await api("/api/setup/install_mpv", {}); watchJob("mpv", b); };
-      const d = el('<div class="actions"></div>');
-      d.append(b);
-      p.append(d);
-    }
-    nav(true, () => { const v = $("#mpvPath").value.trim(); if (v) pending.mpv_path = v; step = 2; setupView(); });
+    p.append(el(`<div><h2>Tu cuenta</h2><p>Con una de las dos basta. De ahí salen los vídeos; la clave se guarda solo en este PC.</p></div>`));
+    const rd = keyField("rd_token", "Real-Debrid", s.keys.rd_token, "Copia tu clave de", "real-debrid.com/apitoken", "https://real-debrid.com/apitoken");
+    const tb = keyField("torbox_key", "TorBox", s.keys.torbox_key, "Copia tu «API key» de", "torbox.app/settings", "https://torbox.app/settings");
+    p.append(rd, tb);
+    if (s.keys.update_token) p.append(keyField("update_token", "Código de GitHub (actualizaciones)", true, "Se crea en", "github.com/settings/tokens", "https://github.com/settings/tokens/new?description=MonfiAnime&scopes=repo"));
+    nav("Siguiente", async () => {
+      if (!pending.rd_token && !pending.torbox_key && !s.keys.rd_token && !s.keys.torbox_key) { alertField("Pon la clave de Real-Debrid o la de TorBox."); return false; }
+      const ok = await Promise.all([rd, tb].map((f, i) => testKey(f, ["rd", "torbox"][i], ["rd_token", "torbox_key"][i])));
+      return ok.every(Boolean);
+    });
   } else if (step === 2) {
-    p.append(el(`<div><h3>Real-Debrid o TorBox</h3><p>Tu token de Real-Debrid está en <a href="https://real-debrid.com/apitoken" target="_blank">real-debrid.com/apitoken</a>. Si ya la tienes guardada sale con ✓ y puntitos: déjalo así o escribe otra para cambiarla.</p></div>`));
-    p.append(keyField("rd_token", "Token de Real-Debrid", "rd", s.keys.rd_token));
-    p.append(keyField("torbox_key", "Clave de TorBox (opcional)", "torbox", s.keys.torbox_key));
-    if (s.keys.update_token) p.append(el(`<div><h3 style="margin-top:18px">Actualizaciones (repo privado)</h3><p>Crea un código en <a href="https://github.com/settings/tokens/new?description=MonfiAnime&scopes=repo" target="_blank">github.com/settings/tokens/new</a>: deja marcado «repo», elige la caducidad y pulsa «Generate token». Se guarda solo en este PC. Si el repo es público, déjalo vacío.</p></div>`));
-    if (s.keys.update_token) p.append(keyField("update_token", "Código de GitHub", "github", s.keys.update_token));
-    nav(true, () => { if (!s.configured && !pending.rd_token && !pending.torbox_key) return alertField("Pon al menos el token de Real-Debrid (o TorBox)."); step = 3; setupView(); });
-  } else if (step === 3) {
-    p.append(el(`<div><h3>Subtítulos</h3><p>OpenSubtitles (opcional, gratis): busca subtítulos en español hechos por personas. Crea una cuenta y una API key en <a href="https://www.opensubtitles.com/consumers" target="_blank">opensubtitles.com/consumers</a>.</p></div>`));
-    p.append(keyField("os_key", "API key de OpenSubtitles", null, s.keys.os_key));
-    p.append(keyField("os_user", "Usuario de OpenSubtitles", null, s.keys.os_user, "text"));
-    p.append(keyField("os_pass", "Contraseña de OpenSubtitles", null, s.keys.os_pass));
-    p.append(el(`<div><h3 style="margin-top:18px">Traducción</h3><p>DeepL (opcional): clave gratuita en <a href="https://www.deepl.com/pro-api" target="_blank">deepl.com/pro-api</a> (plan Developer).</p></div>`));
-    p.append(keyField("deepl_key", "Clave de DeepL", "deepl", s.keys.deepl_key));
-    const ai = el(`<div class="field"><label>IA local<small>${s.suggested_model ? `Recomendado para tu gráfica: ${s.suggested_model}. Descarga de 2-10 GB, una sola vez.` : "Tu PC no tiene una NVIDIA con memoria suficiente."}</small></label><div></div></div>`);
-    if (s.model_installed) $("div", ai).append(el('<span class="msg ok">✓ Instalada</span>'));
+    p.append(el(`<div><h2>Subtítulos en español</h2><p>Si el episodio ya los trae, se usan esos. Si no, los traduce una IA dentro de tu PC: gratis y sin límite.</p></div>`));
+    if (s.model_installed) p.append(line("ok", "El traductor ya está instalado", gpuName));
     else if (s.suggested_model) {
-      const b = el('<button class="btn ghost small"><span>Descargar e instalar la IA</span></button>');
-      b.onclick = async () => { const r = await api("/api/setup/install_ai", {}); if (r.ok) watchJob("ai", b); else alertField(r.error); };
-      $("div", ai).append(b);
-    }
-    p.append(ai);
-    nav(true, () => { step = 4; setupView(); });
+      const b = el(`<button class="wopt tick ${pick.ai ? "on" : ""}" aria-pressed="${pick.ai}"><b>Instalar el traductor</b><span>Recomendado. Tu gráfica sirve (${gpuName}). Ocupa unos ${s.suggested_model.endsWith("12b") ? 13 : 9} GB y se descarga una sola vez.</span></button>`);
+      b.onclick = () => { pick.ai = !pick.ai; setupView(); };
+      p.append(b);
+    } else p.append(line("opt", "Tu PC no puede con el traductor", `${gpuName ? `Tu gráfica (${gpuName}) se queda corta` : "Hace falta una gráfica NVIDIA de 6 GB o más"}. La app funciona igual: usa los subtítulos en español que ya existan. Si quieres traducción, está DeepL en los extras.`));
+    const saved = s.keys.os_key || s.keys.deepl_key;
+    const more = el(`<details class="wmore"><summary>Extras opcionales <em>${saved ? "Tienes alguno guardado" : "No hacen falta"}</em></summary><p>Puedes saltártelo sin problema y ponerlo otro día desde Opciones.</p></details>`);
+    more.append(
+      el('<h3>OpenSubtitles <em class="opt">Opcional</em></h3>'), el("<p>Busca subtítulos en español hechos por personas. Para anime encuentra pocos.</p>"),
+      keyField("os_key", "API key", s.keys.os_key, "Gratis en", "opensubtitles.com/consumers", "https://www.opensubtitles.com/consumers"),
+      keyField("os_user", "Usuario", s.keys.os_user, "", "", "", "text"), keyField("os_pass", "Contraseña", s.keys.os_pass),
+      el('<h3>DeepL <em class="opt">Opcional</em></h3>'), el(`<p>Traductor por internet con un límite de texto. ${s.suggested_model ? "Con el de tu PC no lo necesitas." : "Es la alternativa si tu PC no puede con la IA."}</p>`),
+      keyField("deepl_key", "Clave", s.keys.deepl_key, "Gratis en", "deepl.com/pro-api", "https://www.deepl.com/pro-api"));
+    if (["os_key", "os_user", "os_pass", "deepl_key"].some((k) => pending[k])) more.open = true;
+    p.append(more);
+    nav("Siguiente", async () => !pending.deepl_key || testKey($('[data-key="deepl_key"]', p), "deepl", "deepl_key"));
   } else {
-    p.append(el(`<div><h3>¡Listo!</h3><p>Al guardar, MonfiAnime se reinicia unos segundos para cargar tu configuración.</p>
-      <p>Para usarlo también en <b>Stremio</b>: Addons → pega <span class="code">http://127.0.0.1:7000/manifest.json</span> → Instalar. Y el addon «Anime Kitsu» para el catálogo.</p></div>`));
-    nav(true, async () => {
-      if (Object.keys(pending).length) {
-        toast("Guardando y reiniciando…");
-        await api("/api/setup/save", pending).catch(() => {});
-        pending = {};
-        for (let i = 0; i < 40; i++) { await sleep(1000); try { if ((await fetch("/health")).ok) break; } catch (e) { /* reiniciando */ } }
-        toast("Configuración guardada", { spin: false }); hideToast(3000);
-      }
-      step = 0; go("");
-    }, "Guardar y empezar");
+    const changed = Object.keys(pending).length;
+    p.append(el(`<div><h2>${needMpv || needAi ? "Todo preparado" : "¡Ya está!"}</h2><p>${needMpv || needAi ? "Pulsa el botón y espera: se instala todo seguido y te avisa al acabar." : changed ? "Guardo los cambios y listo." : "No hay nada que instalar."}</p></div>`));
+    p.append(line(s.mpv || pending.mpv_path ? "ok" : "todo", "Reproductor", s.mpv || pending.mpv_path ? "Listo" : "Se va a instalar. Windows te pedirá permiso: dile que sí."));
+    p.append(line("ok", "Cuenta", [["rd_token", "Real-Debrid"], ["torbox_key", "TorBox"]].filter(([k]) => pending[k] || s.keys[k]).map((x) => x[1]).join(" y ")));
+    p.append(line(s.model_installed ? "ok" : needAi ? "todo" : "opt", "Traductor", s.model_installed ? "Listo" : needAi ? "Se va a descargar. Es lo que más tarda: de unos minutos a una hora, según tu internet." : "No se instala. Puedes hacerlo otro día desde Opciones."));
+    if (needAi && s.free_gb < 16) p.append(line("no", "Queda poco espacio", `Hay ${s.free_gb} GB libres y conviene tener 16. Libera algo antes de seguir.`));
+    nav(needMpv || needAi ? "Instalar todo" : changed ? "Guardar" : "Terminar", async () => {
+      if (!needMpv && !needAi && !changed) { step = 0; go("", { replace: true }); return false; }
+      lock({ title: needMpv || needAi ? "Preparando la instalación" : "Guardando", text: "Un momento, no cierres la app." });
+      const r = await api("/api/setup/finish", { ...pending, mpv: needMpv, ai: needAi }).catch(() => ({ error: "El servidor no responde" }));
+      if (!r.ok) { unlock(); alertField(r.error || "No se ha podido guardar"); return false; }
+      pending = {};
+      if (r.restarting && !await serverBack()) { lock({ title: "Algo no va bien", text: NO_ANSWER, buttons: [["Reintentar", () => location.reload()]] }); return false; }
+      await sleep(800);
+      watchInstall();
+      return false;
+    });
   }
 }
-let pending = {};
-function alertField(msg) { toast(msg, { spin: false, err: true }); hideToast(5000); }
-function keyField(name, label, service, saved, type = "password") {
-  // Guardada: se ve como "••••" con un ✓ verde; déjalo así para mantenerla o escribe otra para cambiarla.
-  const f = el(`<div class="field"><label>${label}${saved ? '<span class="saved">✓ Guardada</span>' : ""}</label>
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input type="${type}" autocomplete="off"
-      placeholder="${saved ? (type === "password" ? "••••••••••••••••" : "(guardado)") : ""}"
-      value="${esc(pending[name] || "")}"></div></div>`);
+function keyField(name, label, saved, hint = "", linkText = "", link = "", type = "password") {
+  // Guardada: puntitos y un ✓; déjala así para mantenerla o escribe otra para cambiarla.
+  const f = el(`<label class="wfield" data-key="${name}"><b>${label}${saved ? '<em class="saved">✓ Guardada</em>' : ""}</b>${link ? `<small>${hint} <a href="${link}" target="_blank">${linkText}</a></small>` : ""}
+    <input type="${type}" autocomplete="off" spellcheck="false" placeholder="${saved ? (type === "password" ? "••••••••••••••••" : "(guardado)") : ""}" value="${esc(pending[name] || "")}"><span class="msg"></span></label>`);
   const inp = $("input", f);
   if (saved) inp.classList.add("is-saved");
-  inp.oninput = () => { if (inp.value.trim()) pending[name] = inp.value.trim(); else delete pending[name]; };
-  if (service) {
-    const b = el('<button class="btn ghost small"><span>Comprobar</span></button>');
-    const msg = el('<span class="msg"></span>');
-    b.onclick = async () => {
-      const typed = inp.value.trim();
-      if (!typed && !saved) return;
-      msg.textContent = "…"; msg.className = "msg";
-      const r = await api("/api/setup/test", typed ? { service, key: typed } : { service, saved: true });
-      msg.textContent = r.ok ? `✓ ${r.user || "OK"}${r.until ? " · premium hasta " + r.until : ""}` : `✗ ${r.error}`;
-      msg.className = "msg " + (r.ok ? "ok" : "no");
-    };
-    $("div", f).append(b, msg);
-  }
+  inp.oninput = () => { $(".msg", f).textContent = ""; if (inp.value.trim()) pending[name] = inp.value.trim(); else delete pending[name]; };
   return f;
 }
-async function watchJob(name, btn) {
-  btn.disabled = true;
-  for (;;) {
-    const s = await api("/api/setup/status");
-    const j = (s.jobs || {})[name];
-    if (!j) { await sleep(1000); continue; }
-    toast(j.step, { spin: j.state === "running", err: j.state === "error", pct: j.state === "running" ? j.pct : null });
-    if (j.state !== "running") { hideToast(6000); setupView(); return; }
-    await sleep(1500);
-  }
+/* Comprueba una clave recién escrita antes de seguir: mejor aquí que un error al ver algo. */
+async function testKey(f, service, name) {
+  if (!pending[name]) return true;
+  const msg = $(".msg", f);
+  msg.className = "msg"; msg.textContent = "Comprobando…";
+  const r = await api("/api/setup/test", { service, key: pending[name] }).catch(() => ({ error: "No se pudo comprobar" }));
+  const net = !r.ok && /^No se pudo comprobar/.test(r.error || "");
+  msg.textContent = r.ok ? `✓ Funciona${r.until ? " · premium hasta el " + r.until.split("-").reverse().join("/") : ""}` : net ? "No la he podido comprobar ahora (¿internet?). Sigo igualmente." : `✗ ${r.error}. Revísala y vuelve a copiarla entera.`;
+  msg.className = "msg " + (r.ok ? "ok" : net ? "" : "no");
+  if (r.ok || net) await sleep(700);
+  return !!r.ok || net;
 }
 
 /* ---------- IA: encendida mientras la app está abierta ---------- */
-const AI_TXT = { off: "IA apagada", starting: "IA arrancando", loading: "IA cargando", ready: "IA lista", error: "IA con error" };
+const AI_TXT = { off: "IA apagada", starting: "IA arrancando", loading: "IA cargando", ready: "IA lista", missing: "IA a medias", error: "IA con error" };
+let aiNow = {};
 function setAI(ai) {
   if (!ai || ai.error) return;
   const b = $("#ai");
+  aiNow = ai;
   b.className = "ai " + (ai.available ? ai.state : "off");
+  if (ai.state === "installing") { $("span", b).textContent = `Instalando IA ${ai.pct || 0}%`; b.title = ai.why; return; }
   const slow = ai.state === "ready" && ai.gpu_pct != null && ai.gpu_pct < 90;
   $("span", b).textContent = ai.available ? (slow ? "IA lista (lenta)" : AI_TXT[ai.state] || "IA") : "Sin IA local";
-  b.title = ai.available ? `Modelo ${ai.model}${ai.gpu_pct != null ? ` · ${ai.gpu_pct}% en la gráfica` : ""}${slow ? " · no cabe entero en la gráfica: traduce más lento" : ""}` : "Traductor con IA en este PC";
+  b.title = ai.state === "missing" ? "La descarga no llegó a terminar. Pulsa para seguir." : ai.state === "error" ? `${ai.why || "No ha arrancado"}. Pulsa para volver a probar.` : ai.available ? `Modelo ${ai.model}${ai.gpu_pct != null ? ` · ${ai.gpu_pct}% en la gráfica` : ""}${slow ? " · no cabe entero en la gráfica: traduce más lento" : ""}` : "Traductor con IA en este PC";
 }
+/* Con un problema, la etiqueta es un botón: dice qué pasa y lo intenta otra vez. */
+$("#ai").onclick = async () => {
+  const { state, why } = aiNow;
+  if (!["missing", "error", "installing"].includes(state)) return;
+  if (state === "error") {
+    toast(`La IA ha fallado: ${why || "no ha arrancado"}. Pruebo otra vez…`, { spin: false }); hideToast(7000);
+    setAI(await api("/api/ai/open", {}).catch(() => null));
+    return;
+  }
+  if (state === "missing") {
+    const r = await api("/api/setup/finish", { ai: true }).catch(() => ({ error: "El servidor no responde" }));
+    if (!r.ok) { toast(r.error, { spin: false, err: true }); hideToast(5000); return; }
+  }
+  await sleep(400);
+  watchInstall();
+};
 if (!REMOTE) {
-  api("/api/ai/open", {}).then(setAI);
-  setInterval(() => api("/api/ai/ping", {}).then(setAI), 4000);
+  api("/api/ai/open", {}).then(setAI).catch(() => {});
+  // El mismo latido dice si el servidor sigue ahí: si se cae, se avisa y se vuelve solo.
+  let lost = 0;
+  setInterval(() => api("/api/ai/ping", {}).then((ai) => {
+    if (lost >= 3) { $("#offline").hidden = true; if ($(".fail", view)) route(); }
+    lost = 0; setAI(ai);
+  }).catch(() => { if (++lost === 3 && !lockEl) $("#offline").hidden = false; }), 4000);
   addEventListener("pagehide", () => navigator.sendBeacon("/api/ai/close", JSON.stringify({ token: TOKEN })));
 }
 
@@ -1163,12 +1851,12 @@ function hideSheet() { sheet.hidden = true; sbox.innerHTML = ""; }
 let rpoll = null, rid = 0, askOnReturn = null;
 async function remotePlay(kitsuId, ep, infohash, fromStart) {
   clearInterval(rpoll);
-  const r = await api("/api/rplay", { kitsu_id: kitsuId, ep, infohash, from_start: fromStart });
+  const r = await api("/api/rplay", { kitsu_id: kitsuId, ep, infohash, from_start: fromStart }).catch((e) => ({ error: e.message }));
   if (!r.ok) { toast(r.error || "No se pudo preparar", { spin: false, err: true }); hideToast(6000); return; }
   rid = r.id;
   const title = current?.id === kitsuId ? current.title : "";
   showSheet(`<h3>${esc(title)}${ep ? ` <small>Episodio ${ep}</small>` : ""}</h3>
-    <div class="sstate"><div class="spin"></div><div><b id="sText">Buscando en Nyaa, nekoBT y Torrentio…</b><span id="sSub"></span>
+    <div class="sstate"><div class="spin"></div><div><b id="sText">Buscando el episodio…</b><span id="sSub"></span>
     <div class="bar" id="sBar" hidden><i></i></div></div></div>
     <div class="sacts"><button class="btn ghost" id="sNow" hidden>Ver ya sin subtítulos</button><button class="btn ghost" id="sCancel">Cancelar</button></div>`);
   $("#sCancel").onclick = () => { clearInterval(rpoll); api("/api/rplay/skip", {}); hideSheet(); };
@@ -1361,11 +2049,14 @@ async function remotePanel() {
 }
 
 /* ---------- arranque ---------- */
+$("#splash").onclick = (e) => e.currentTarget.classList.add("off"); // un clic la salta
+$("#splash").onanimationend = (e) => { if (e.animationName === "sp-out") e.currentTarget.remove(); };
 (async () => {
   try { PREFS = (await api("/api/settings")).settings || {}; } catch (e) { /* sin opciones */ }
   paintWait();
   if (REMOTE) { rail(); route(); return; }
   const s = await api("/api/setup/status").catch(() => ({ configured: true }));
+  if (s.install?.active) { rail(); watchInstall(); return; } // se quedó instalando: sigue la pantalla
   if (!s.configured && location.hash !== "#setup") { go("setup"); return; }
   rail();
   route();

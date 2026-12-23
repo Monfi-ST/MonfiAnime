@@ -33,6 +33,10 @@ class RateLimiter:
                 wait = max(wait, period - (now - recent[-limit]))
         return wait
 
+    def wait(self) -> float:
+        """Segundos hasta que haya hueco."""
+        return max(0.0, self._wait_time(self.clock()))
+
     async def acquire(self) -> None:
         async with self._lock:
             while (wait := self._wait_time(self.clock())) > 0:
