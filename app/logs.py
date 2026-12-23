@@ -11,14 +11,14 @@ from app import config
 
 FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 # httpx registra la URL completa: en TorBox (requestdl) y en sus enlaces del CDN el `token`
-# es la clave de la API.
-_SECRET = re.compile(r"(?i)\b(token=)[^&\s\"']+")
+# es la clave de la API. `code` es el de un solo uso con el que vuelve Google.
+_SECRET = re.compile(r"(?i)\b(token=|code=)[^&\s\"']+")
 
 
 class RedactSecrets(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         msg = record.getMessage()
-        if "token=" in msg.lower():
+        if _SECRET.search(msg):
             record.msg = _SECRET.sub(r"\1***", msg)
             record.args = None
         return True

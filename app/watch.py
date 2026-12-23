@@ -65,9 +65,35 @@ def resume_at(e: dict, ep: int | None) -> float | None:
     return max(0.0, pos - 5)
 
 
+class Gone:
+    """Lo que has quitado y cuándo ({id: hora}): al sincronizar con otro PC, que no vuelva."""
+
+    KEEP_S = 180 * 86400
+
+    def __init__(self, path: Path) -> None:
+        self.path = path.with_name(path.stem + ".gone.json")
+
+    def load(self) -> dict:
+        try:
+            return json.loads(self.path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def write(self, data: dict) -> None:
+        old = time.time() - self.KEEP_S
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({k: t for k, t in data.items() if t > old}), "utf-8")
+        tmp.replace(self.path)
+
+    def add(self, kitsu_id: str) -> None:
+        self.write(self.load() | {kitsu_id: time.time()})
+
+
 class History:
     def __init__(self, path: Path = config.APP_HISTORY) -> None:
         self.path = Path(path)
+        self.gone = Gone(self.path)
 
     def load(self) -> dict:
         try:
@@ -87,11 +113,17 @@ class History:
     def _update(self, kitsu_id: str, info: dict, eps: dict[int, dict] | None = None) -> dict:
         data = self.load()
         old = data.get(kitsu_id, {})
-        eps = eps_of(old) if eps is None else eps
+        before = eps_of(old)
+        eps = before if eps is None else eps
         e = {**old, **{k: v for k, v in info.items() if v not in (None, "")}}
         e["id"] = kitsu_id
         e["eps"] = {str(n): v for n, v in sorted(eps.items())}
         e["ts"] = time.time()
+        # Episodios desmarcados, con su hora: que al sincronizar no vuelvan como vistos.
+        off = dict(old.get("off") or {}) | {str(n): e["ts"] for n in before if n not in eps}
+        e.pop("off", None)
+        if off:
+            e["off"] = off
         data[kitsu_id] = e
         self._write(data)
         return e
@@ -137,6 +169,7 @@ class History:
         data = self.load()
         if data.pop(kitsu_id, None) is not None:
             self._write(data)
+            self.gone.add(kitsu_id)
 
     def recent(self, n: int = 30) -> list[dict]:
         items = sorted(self.load().values(), key=lambda e: -e.get("ts", 0))[:n]

@@ -1,6 +1,6 @@
 import pytest
 
-from app import config
+from app import config, sync
 from app.ai import AIManager
 from app.sources import nyaa
 from app.subs import animetosho, mkvsubs, tools
@@ -44,3 +44,9 @@ def _no_nekobt(monkeypatch) -> None:
     """nekoBT apagado salvo en sus propios tests (que lo activan con un transporte falso)."""
     monkeypatch.setattr(config, "NEKOBT", False)
     monkeypatch.setattr(config, "TORRENTIO", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sync(monkeypatch, tmp_path) -> None:
+    """Los tests no tocan la carpeta de la nube que haya configurada en este PC."""
+    monkeypatch.setattr(sync, "CONFIG_PATH", tmp_path / "sync.json")

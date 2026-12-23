@@ -927,6 +927,7 @@ async function settingsView() {
   view.append(p);
   if (REMOTE) return;
   view.append(await remotePanel());
+  view.append(await syncPanel());
   const ai = r.ai || {};
   view.append(el(`<div class="panel"><h3>Cuentas, IA y requisitos</h3>
     <p>Traductores disponibles: <b>${esc((r.translators || []).join(", ") || "ninguno")}</b>${ai.available ? ` · IA local: <b>${esc(ai.model)}</b>` : " · IA local no instalada"}.</p>
@@ -1236,6 +1237,65 @@ document.addEventListener("visibilitychange", () => {
 });
 
 /* ---------- PC: panel para conectar el iPad ---------- */
+/* Tu perfil en varios PCs, por tu Google Drive (app/sync.py). */
+const ago = (ts) => {
+  const m = Math.round((Date.now() / 1000 - ts) / 60);
+  return m < 1 ? "ahora mismo" : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} días`;
+};
+async function syncPanel() {
+  const p = el('<div class="panel sync"></div>');
+  const act = (action) => api("/api/sync", { action }).catch(() => ({ error: "El servidor no responde" }));
+  const connect = async () => {
+    const x = await act("connect");
+    if (!x.url) { toast(x.error, { spin: false, err: true }); hideToast(5000); return; }
+    p.innerHTML = "<h3>Tu perfil en varios PCs</h3>";
+    const box = el(`<div><p>Se ha abierto Google en tu navegador: elige tu cuenta y dale a permitir.</p>
+      <p class="hint">¿No se ha abierto? <a href="${esc(x.url)}" target="_blank" rel="noopener">Ábrelo aquí</a>.</p>
+      <div class="actions"><button class="btn ghost small"><span>Cancelar</span></button></div></div>`);
+    p.append(box);
+    let stop = false;
+    $("button", box).onclick = async () => { stop = true; paint(await api("/api/sync")); };
+    const t0 = Date.now(), before = (await api("/api/sync")).last;
+    while (!stop && p.isConnected && Date.now() - t0 < 600000) {
+      await sleep(1500);
+      const r = await api("/api/sync").catch(() => ({}));
+      if (!stop && r.on && r.last && r.last !== before) { toast("Conectado con Google Drive", { spin: false }); hideToast(2500); paint(r); rail(); return; }
+    }
+    if (!stop && p.isConnected) paint(await api("/api/sync").catch(() => ({})));
+  };
+  const paint = (r) => {
+    p.innerHTML = "<h3>Tu perfil en varios PCs</h3>";
+    if (!r.on) {
+      p.append(el(`<p>Lo que ves y tus pendientes, iguales en el PC y en el portátil. Se guarda en <b>tu Google Drive</b>, sin instalar nada,
+        y ocupa unos pocos KB. MonfiAnime no puede ver el resto de tus archivos.</p>`));
+      if (!r.ready) { p.append(el('<p class="hint">En pruebas: llegará en una próxima actualización.</p>')); return; }
+      const row = el('<div class="actions"><button class="btn primary small"><span>Conectar con Google Drive</span></button></div>');
+      row.firstChild.onclick = connect;
+      p.append(row);
+      return;
+    }
+    p.append(el(r.error ? `<p class="serr">No se puede sincronizar: ${esc(r.error)}. Mientras tanto todo se guarda en este PC.</p>`
+      : r.last ? `<p class="sok">Sincronizado ${ago(r.last)}${r.bytes ? ` · ${Math.max(1, Math.round(r.bytes / 1024))} KB` : ""}</p>` : "<p>Sincronizando…</p>"));
+    if (r.email) p.append(el(`<p>Cuenta: <b>${esc(r.email)}</b></p>`));
+    p.append(el(r.others?.length ? `<p>También en: ${r.others.map((o) => `<b>${esc(o.name)}</b> (${ago(o.ts)})`).join(", ")}</p>`
+      : '<p class="hint">Aún no hay otro PC. Conéctalo también en el otro, con la misma cuenta.</p>'));
+    p.append(el('<p class="hint">Las claves y las opciones no se copian: son de cada PC.</p>'));
+    const row = el('<div class="actions"><button class="btn ghost small"><span>Sincronizar ahora</span></button><button class="btn ghost small"><span>Desconectar</span></button></div>');
+    if (/vuelve a conectar/.test(r.error)) {
+      const b = el('<button class="btn primary small"><span>Volver a conectar</span></button>');
+      b.onclick = connect;
+      row.prepend(b);
+    }
+    const [now, off] = [...row.children].slice(-2);
+    now.onclick = async () => { now.disabled = true; const x = await act("now"); paint(x.on === undefined ? r : x); rail(); };
+    off.onclick = async () => {
+      if (await ask({ title: "¿Desconectar Google Drive?", text: "Tu progreso se queda en este PC. Los otros PCs siguen igual.", ok: "Desconectar" })) paint(await act("disconnect"));
+    };
+    p.append(row);
+  };
+  paint(await api("/api/sync").catch(() => ({})));
+  return p;
+}
 async function remotePanel() {
   const r = await api("/api/remote/info").catch(() => ({}));
   const p = el('<div class="panel"><h3>iPad y otros dispositivos</h3></div>');
@@ -1278,7 +1338,7 @@ async function remotePanel() {
       <li>Conecta el iPad a esa wifi y abre <span class="code">${esc(hot ? short(hot.url) : "192.168.137.1:" + r.port)}</span>. Con esa red la dirección
         es siempre la misma, así que el icono que añadas te vale en cualquier sitio.</li></ol>
     ${hot ? '<p class="hint">Zona con cobertura activa ahora mismo en este PC ✓</p>' : ""}
-    <p class="hint">El portátil tiene que seguir encendido (con la tapa cerrada se suele dormir). Cada PC guarda su propio «Seguir viendo».</p></div></details>`));
+    <p class="hint">El portátil tiene que seguir encendido (con la tapa cerrada se suele dormir). Para llevar tu «Seguir viendo» al portátil, activa «Tu perfil en varios PCs».</p></div></details>`));
   if (r.others?.some((x) => !x.hotspot)) p.append(el(`<p class="hint">Si esa dirección no abre, prueba: ${r.others.filter((x) => !x.hotspot).map((x) => esc(short(x.url))).join(" · ")}</p>`));
   if (r.firewall === false) {
     const fw = el(`<div class="field"><label>¿El iPad no conecta?<small>Deja pasar por el firewall de Windows solo este puerto y solo desde la misma red. Windows te pedirá permiso.</small></label><div><button class="btn ghost small"><span>Permitir en el firewall</span></button></div></div>`);

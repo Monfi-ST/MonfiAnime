@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Coroutine, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import parse_qs, urlencode
@@ -23,7 +23,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
-from app import config, discover, info, notice, remote, setup, updater, watchlist, webapp
+from app import config, discover, info, notice, remote, setup, sync, updater, watchlist, webapp
 from app.ai import AIManager
 from app.cache import TTLCache
 from app.debrid.probe import Prober
@@ -114,9 +114,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         webapp.apply_settings(app)
         if config.RD_TOKEN:
             prober.start()
+        app.state.sync = sync.Sync(app)
+        syncing = asyncio.create_task(app.state.sync.loop())
         try:
             yield
         finally:
+            syncing.cancel()
+            with suppress(TimeoutError):  # lo último visto, antes de cerrar
+                await asyncio.wait_for(app.state.sync.run(), 5)
             await prober.stop()
             await ai.close()
 
@@ -931,6 +936,7 @@ app.include_router(setup.router)
 app.include_router(discover.router)
 app.include_router(info.router)
 app.include_router(watchlist.router)
+app.include_router(sync.router)
 app.include_router(updater.router)
 app.include_router(remote.router)
 

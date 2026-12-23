@@ -122,6 +122,12 @@ Al abrir la app, MonfiAnime mira si hay una versión nueva y te avisa con las no
 
 No uses los dos PCs a la vez con la misma cuenta de debrid desde redes distintas.
 
+## Tu perfil en varios PCs (opcional, en pruebas)
+
+De momento solo está abierto para quien lo prueba; llegará a todos en una próxima actualización.
+
+En **Opciones → Tu perfil en varios PCs** pulsa «Conectar con Google Drive» y elige tu cuenta. Hazlo en cada PC con la misma cuenta y tu «Seguir viendo» y tus pendientes serán los mismos en todos. No hay que instalar nada y ocupa unos pocos KB. MonfiAnime solo ve su propia carpeta oculta, no el resto de tu Drive ([privacidad](PRIVACIDAD.md)). Las claves y las opciones no se copian.
+
 ## Problemas frecuentes
 
 - **No sale ningún torrent reproducible**: con solo Real-Debrid es normal en series recientes

@@ -43,7 +43,7 @@ CAP_TTL = 12 * 3600
 VLC_STORE = "https://apps.apple.com/app/vlc-media-player/id650377962"
 
 # Lo que el iPad no puede pedir (aunque esté emparejado).
-BLOCKED = ("/api/setup", "/api/update", "/api/restart", "/api/ai/", "/api/remote/info",
+BLOCKED = ("/api/sync", "/api/setup", "/api/update", "/api/restart", "/api/ai/", "/api/remote/info",
            "/api/remote/enable", "/api/remote/forget", "/api/remote/firewall")  # fmt: skip
 BLOCKED_EXACT = {"/api/play", "/api/status"}  # MPV del PC
 

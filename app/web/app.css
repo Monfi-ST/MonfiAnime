@@ -414,3 +414,6 @@ input:focus{border-color:var(--p)}
 .ask p{margin:4px 0 0;color:var(--muted)}
 .aacts{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
 .ask button:focus-visible{outline:2px solid var(--p3);outline-offset:2px}
+/* sincronizar el perfil */
+.sok{color:var(--ok)!important;font-weight:600}.serr{color:var(--warn)!important;font-weight:600}
+.sync a{color:var(--p3)}

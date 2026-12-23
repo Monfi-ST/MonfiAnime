@@ -10,6 +10,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app import config
+from app.watch import Gone
 
 router = APIRouter()
 FIELDS = ("anilist", "title", "poster", "year", "format")
@@ -18,6 +19,7 @@ FIELDS = ("anilist", "title", "poster", "year", "format")
 class Watchlist:
     def __init__(self, path: Path = config.APP_WATCHLIST) -> None:
         self.path = Path(path)
+        self.gone = Gone(self.path)
 
     def load(self) -> dict:
         try:
@@ -41,6 +43,7 @@ class Watchlist:
         data = self.load()
         if data.pop(kitsu_id, None) is not None:
             self._write(data)
+            self.gone.add(kitsu_id)
 
     def items(self) -> list[dict]:
         """Lo último que apuntaste, primero."""

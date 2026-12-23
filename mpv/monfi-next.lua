@@ -25,8 +25,8 @@ end
 
 local hide
 
--- ¿Dónde empieza el ending? Por el nombre del capítulo o, si no tienen nombres útiles, por uno
--- de ~90 s en el último tramo. Sin capítulos no se sabe: nil.
+-- ¿Dónde empieza el ending? Solo si un capítulo lo dice por su nombre; si no, nil (nada de
+-- adivinar por la duración: mejor no enseñar la tarjeta que enseñarla a mitad de episodio).
 local function find_ending()
     local dur = mp.get_property_number("duration", 0) or 0
     local list = mp.get_property_native("chapter-list") or {}
@@ -37,10 +37,6 @@ local function find_ending()
             or t:find("[^%a]ed%d?[^%a]")) then
             return c.time
         end
-    end
-    for i, c in ipairs(list) do
-        local len = (list[i + 1] and list[i + 1].time or dur) - c.time
-        if c.time > dur * 0.7 and len >= 80 and len <= 100 then return c.time end
     end
     return nil
 end
