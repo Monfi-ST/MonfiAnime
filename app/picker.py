@@ -38,6 +38,7 @@ DOWNLOAD_S = 300.0
 STUCK_S = 45.0  # sin pasar del 0 % en este tiempo, no va a bajar
 MIN_SEEDERS = 3
 BUSY_S = 5.0
+RECHECK_S = 600.0  # un bloqueo más antiguo que esto se vuelve a probar si no hay otra cosa
 
 RESULT = {
     Blocked: ProbeStatus.BLOCKED,
@@ -104,6 +105,8 @@ class Picker:
         self.tried: set[str] = set()
         self.why: Counter = Counter()
         self.last = ""
+        self.recheck: set[str] = set()  # bloqueados a los que se da otra oportunidad
+        self.rechecked = False
 
     def _say(self, text: str) -> None:
         self.st.text = text
@@ -111,7 +114,28 @@ class Picker:
     def _refresh(self) -> None:
         """Lo que se haya averiguado mientras tanto (sondeos en segundo plano)."""
         unknown = [it.infohash for _, it in self.r.ranked if it.infohash not in self.r.statuses]
-        self.r.statuses.update(self.store.get_many(unknown))
+        for h, status in self.store.get_many(unknown).items():
+            if h not in self.recheck or status != ProbeStatus.BLOCKED:
+                self.r.statuses[h] = status
+
+    def _second_chance(self, order_of: Callable[[bool], list[tuple]]) -> list[tuple]:
+        """No queda nada más: los bloqueados de hace un rato, porque Real-Debrid cambia de
+        opinión. Primero los que no llevan "WEB-DL"/"WEBRip" en el nombre (lo que más filtra)."""
+        if not self.rechecked:
+            self.rechecked = True
+            blocked = [
+                it.infohash for _, it in self.r.ranked
+                if self.r.statuses.get(it.infohash) == ProbeStatus.BLOCKED
+                and it.infohash not in self.tried
+            ]  # fmt: skip
+            self.recheck = self.store.checked_before(blocked, RECHECK_S)
+            for h in self.recheck:
+                self.r.statuses.pop(h, None)
+            if self.recheck:
+                log.info("App: vuelvo a probar %d que estaban bloqueados", len(self.recheck))
+        order = [x for x in order_of(True) if x[1].infohash in self.recheck - self.tried]
+        order.sort(key=lambda x: (x[0].source or "").startswith("WEB"))
+        return order
 
     def _failed(self, h: str, e: DebridError) -> None:
         if (text := account_problem(e)) is not None:
@@ -234,6 +258,8 @@ class Picker:
                     order = order or [
                         x for x in order_of(True) if x[1].infohash not in self.tried
                     ]  # fmt: skip
+                    if not order or self.rechecked:
+                        order = self._second_chance(order_of)
                     batch = order[:PARALLEL]
                 if not batch:
                     break
@@ -301,7 +327,7 @@ class Picker:
         t0, pct = time.monotonic(), 0.0
         while self.alive():
             try:
-                url = await core._resolve_any(self.app, h, self.ep, self.season)
+                url = await core._resolve_any(self.app, h, self.ep, self.season, retry=True)
             except NotCached as e:
                 pct = e.progress or 0.0
                 spent = time.monotonic() - t0

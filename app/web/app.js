@@ -1420,7 +1420,7 @@ function renderTorrents(d, a, ep, r, st) {
         ${s.res ? `<span class="chip ${s.res >= 2160 ? "k4" : "res"}">${s.res >= 2160 ? "4K" : s.res + "p"}</span>` : ""}${es[0] ? `<span class="chip ${es[1]}">${es[0]}</span>` : ""}${s.audio_es ? '<span class="chip es">AUDIO ES</span>' : ""}
         <span>${esc(s.group)}</span>${s.source === "nekobt" ? '<span title="Encontrado en nekoBT">nekoBT</span>' : s.source === "torrentio" ? '<span title="Encontrado con Torrentio">Torrentio</span>' : ""}<span>${size(s.size)}</span><span>▲ ${s.seeders}</span>${s.pack ? "<span>Pack</span>" : ""}
         ${auto ? '<span class="tag-auto">★ automático</span>' : ""}</div></div>
-      <button class="btn ghost small" ${off ? "disabled" : ""}>Ver</button></div>`);
+      <button class="btn ghost small">${off ? "Probar" : "Ver"}</button></div>`);
     $("button", it).onclick = () => { closeDrawer(); play(a.id, ep, s.infohash, st === "done"); };
     list.append(it);
   }

@@ -220,7 +220,7 @@ input:focus{border-color:var(--p)}
 .chip.es{border-color:#1f6b50;color:var(--ok)}
 .chip.res{border-color:var(--p2);color:var(--p3)}
 .chip.k4{border-color:#c9a227;color:#ffd866}
-.item.off{opacity:.4}
+.item.off{opacity:.55}
 .tag-auto{color:var(--p3)}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-top:14px}
 .legend span{display:flex;align-items:center;gap:6px}

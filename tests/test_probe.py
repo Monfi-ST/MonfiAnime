@@ -35,11 +35,11 @@ def test_store_ttl_by_status() -> None:
     now = [1000.0]
     store = ProbeStore(":memory:", clock=lambda: now[0])
     store.set("A" * 40, ProbeStatus.NOT_CACHED)
-    store.set("b" * 40, ProbeStatus.BLOCKED)
+    store.set("b" * 40, ProbeStatus.DEAD)
     assert store.get("a" * 40) == ProbeStatus.NOT_CACHED
     now[0] += TTL[ProbeStatus.NOT_CACHED] + 1
     assert store.get("a" * 40) is None
-    assert store.get_many(["a" * 40, "b" * 40]) == {"b" * 40: ProbeStatus.BLOCKED}
+    assert store.get_many(["a" * 40, "b" * 40]) == {"b" * 40: ProbeStatus.DEAD}
     assert store.purge_expired() == 0  # caducado, pero sigue como historial
     store.remember([("a" * 40, "1", "[G] Show - 01", "G", "WEB-DL")])
     assert store.history() == [("a" * 40, "1", "G", "WEB-DL", ProbeStatus.NOT_CACHED)]
@@ -48,10 +48,21 @@ def test_store_ttl_by_status() -> None:
     assert store.history() == []
 
 
+def test_old_30_day_blocks_are_shortened(tmp_path) -> None:
+    now = [1000.0]
+    path = tmp_path / "p.sqlite"
+    old = ProbeStore(path, clock=lambda: now[0])
+    old.set("b" * 40, ProbeStatus.BLOCKED)
+    old.db.execute("UPDATE probes SET expires_at = checked_at + ?", (30 * 24 * 3600,))
+    old.db.close()
+    now[0] += 7 * 3600
+    assert ProbeStore(path, clock=lambda: now[0]).get("b" * 40) is None
+
+
 def test_store_ttls() -> None:
     assert TTL[ProbeStatus.NOT_CACHED] == 6 * 3600
     assert TTL[ProbeStatus.CACHED] == 24 * 3600
-    assert TTL[ProbeStatus.BLOCKED] >= 30 * 24 * 3600
+    assert TTL[ProbeStatus.BLOCKED] == 6 * 3600  # RD rechaza y al rato acepta
     assert TTL[ProbeStatus.DEAD] >= 30 * 24 * 3600
 
 

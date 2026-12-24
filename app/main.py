@@ -358,6 +358,13 @@ def statuses_for(store: ProbeStore, pairs: list[Pair], account: set[str]) -> dic
     for _, it in pairs:
         if it.infohash in account and statuses.get(it.infohash) in (None, ProbeStatus.NOT_CACHED):
             statuses[it.infohash] = ProbeStatus.CACHED
+    # Rechazado al añadirlo, pero ahora está descargado en la cuenta (p. ej. lo has visto en
+    # Stremio): ya funciona. Si lo que falló fue pedir el enlace, se queda bloqueado.
+    blocked = [h for h in account if statuses.get(h) == ProbeStatus.BLOCKED]
+    for h, detail in store.details(blocked).items():
+        if "addMagnet" in detail:
+            store.set(h, ProbeStatus.CACHED)
+            statuses[h] = ProbeStatus.CACHED
     return statuses
 
 
@@ -695,9 +702,12 @@ async def _tb_cached(tb: TorBox, hashes: list[str], timeout: float = 2.0) -> set
         return set()
 
 
-async def _resolve_any(app_: FastAPI, infohash: str, ep: int | None, s: int | None) -> str:
+async def _resolve_any(
+    app_: FastAPI, infohash: str, ep: int | None, s: int | None, retry: bool = False
+) -> str:
     """RD primero; si RD lo bloquea (o se sabe que no puede ahora) y TorBox lo tiene, TorBox.
-    Si fallan los dos, el error de RD (o el NotCached de TorBox, con su %)."""
+    Si fallan los dos, el error de RD (o el NotCached de TorBox, con su %). `retry`: aunque
+    conste como bloqueado, se vuelve a preguntar a RD (lo has elegido a mano)."""
     rd: RealDebrid = app_.state.rd
     tb: TorBox = app_.state.tb
     store: ProbeStore = app_.state.store
@@ -720,7 +730,7 @@ async def _resolve_any(app_: FastAPI, infohash: str, ep: int | None, s: int | No
     # RD no puede ahora (🚫/⏳/⚠️ conocido) y TorBox lo tiene: directo, sin gastar addMagnet.
     if known in _RD_CANT and in_tb:
         return await via_tb(RDError(f"RD: {known.value}"))
-    if known in (ProbeStatus.BLOCKED, ProbeStatus.DEAD):
+    if known in (ProbeStatus.BLOCKED, ProbeStatus.DEAD) and not retry:
         detail = store.details([infohash]).get(infohash, "")
         log.info("resolve %s ep=%s: ya conocido como %s", infohash, ep, known.value)
         err: RDError = Blocked(detail) if known == ProbeStatus.BLOCKED else Dead(detail)

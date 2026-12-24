@@ -137,7 +137,7 @@ async def test_nothing_ready_downloads_the_popular_one(monkeypatch) -> None:
     steps = [NotCached("x", 40), "https://cdn/ok"]
     asked = []
 
-    async def resolve(app_, infohash, ep, season):  # noqa: ANN001, ANN202, ARG001
+    async def resolve(app_, infohash, ep, season, retry=False):  # noqa: ANN001, ANN202, ARG001
         asked.append(infohash)
         x = steps.pop(0)
         if isinstance(x, Exception):
@@ -221,3 +221,51 @@ async def test_mpv_does_not_wait_forever_for_subs(monkeypatch) -> None:
     job.translate_done.set()
     await task
     assert calls[-2] == "Español (IA)"  # y al estar, entran igual
+
+
+async def test_all_blocked_get_a_second_chance(monkeypatch) -> None:
+    """24/12/2026: los 35 torrents en rojo y el de DKB funcionaba en Stremio."""
+    web = "[Erai-raws] Show - 01 [1080p NF WEB-DL][MultiSub]"
+    titles = [web] * 12 + ["[DKB] Show - 01 [1080p][Multi-Subs]"]
+    p, order, s = setup(monkeypatch, titles, {h(12): "ok"})
+    now = [1000.0]
+    s.store.clock = lambda: now[0]
+    for i in range(13):
+        s.store.set(h(i), ProbeStatus.BLOCKED, "addMagnet 35")
+        p.r.statuses[h(i)] = ProbeStatus.BLOCKED
+    now[0] += picker.RECHECK_S + 1
+    assert (await p.search(order, None)).it.infohash == h(12)
+    assert s.rd.tries[0] == h(12)  # los que no son WEB-DL, primero
+    assert s.store.get(h(12)) == ProbeStatus.CACHED
+
+
+async def test_just_blocked_are_not_asked_again(monkeypatch) -> None:
+    p, order, s = setup(monkeypatch, [T] * 2, {h(0): "ok"})
+    for i in range(2):
+        s.store.set(h(i), ProbeStatus.BLOCKED)
+        p.r.statuses[h(i)] = ProbeStatus.BLOCKED
+    with pytest.raises(PlayError):
+        await p.search(order, None)
+    assert s.rd.tries == []
+
+
+def test_downloaded_in_the_account_beats_an_old_block(monkeypatch) -> None:
+    p, _, s = setup(monkeypatch, [T] * 3, {})
+    s.store.set(h(0), ProbeStatus.BLOCKED, "Real-Debrid 451 en /torrents/addMagnet: x")
+    s.store.set(h(1), ProbeStatus.BLOCKED, "Real-Debrid 451 en /unrestrict/link: x")
+    st = core.statuses_for(s.store, p.r.ranked, {h(0), h(1)})
+    assert st == {h(0): ProbeStatus.CACHED, h(1): ProbeStatus.BLOCKED}
+    assert s.store.get(h(0)) == ProbeStatus.CACHED
+
+
+async def test_choosing_a_blocked_one_asks_again(monkeypatch) -> None:
+    p, _, s = setup(monkeypatch, [T], {})
+    s.store.set(h(0), ProbeStatus.BLOCKED, "x")
+    s.tb = SimpleNamespace(active=False)
+
+    async def resolve(*_a, **_kw) -> str:
+        return f"https://cdn/{h(0)}"
+
+    s.rd.resolve = resolve
+    assert await p.download(h(0)) == f"https://cdn/{h(0)}"
+    assert s.store.get(h(0)) == ProbeStatus.CACHED

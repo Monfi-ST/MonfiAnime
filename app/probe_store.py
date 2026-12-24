@@ -22,7 +22,9 @@ TTL = {
     ProbeStatus.CACHED: 24 * HOUR,
     ProbeStatus.NOT_CACHED: 6 * HOUR,
     ProbeStatus.UNAVAILABLE: 6 * HOUR,
-    ProbeStatus.BLOCKED: 30 * 24 * HOUR,
+    # Real-Debrid rechaza un torrent (error 35) y al rato lo acepta: visto el 24/12/2026 con
+    # Judas y DKB de Koori no Jouheki 2 ep 2. Con 30 días la app lo daba por perdido.
+    ProbeStatus.BLOCKED: 6 * HOUR,
     ProbeStatus.DEAD: 30 * 24 * HOUR,
 }
 NO_EPISODE = "No encuentro el episodio"
@@ -50,6 +52,13 @@ class ProbeStore:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS tracks ("
             " infohash TEXT PRIMARY KEY, es INTEGER NOT NULL, langs TEXT, checked_at REAL NOT NULL)"
+        )
+
+        # Bloqueos guardados cuando duraban 30 días.
+        self.db.execute(
+            "UPDATE probes SET expires_at = checked_at + ?"
+            " WHERE status = ? AND expires_at > checked_at + ?",
+            (TTL[ProbeStatus.BLOCKED], ProbeStatus.BLOCKED.value, TTL[ProbeStatus.BLOCKED] + 1),
         )
 
     def set_tracks(self, infohash: str, has_es: bool, langs: Iterable[str] = ()) -> None:
@@ -131,6 +140,17 @@ class ProbeStore:
                 (self.clock(), *chunk),
             )
             out.update({h: d or "" for h, d in rows})
+        return out
+
+    def checked_before(self, infohashes: Iterable[str], seconds: float) -> set[str]:
+        """Los que se miraron por última vez hace más de `seconds`."""
+        out: set[str] = set()
+        for h in infohashes:
+            row = self.db.execute(
+                "SELECT checked_at FROM probes WHERE infohash = ?", (h.lower(),)
+            ).fetchone()
+            if row is None or self.clock() - row[0] > seconds:
+                out.add(h)
         return out
 
     def purge_expired(self) -> int:
