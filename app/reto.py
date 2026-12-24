@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 
 from app import config, foryou
 from app.files import load_json, save_json
+from app.names import romaji, shown
 
 log = logging.getLogger("monfianime.reto")
 router = APIRouter()
@@ -103,7 +104,12 @@ class Game:
         return [b for _, b in sorted(cands, reverse=True)[:n]]
 
     def title(self, a: int) -> str:
-        return self.p.card(a)["title"]
+        return shown(self.p.card(a))
+
+    def named(self, a: int) -> dict:
+        """El inglés y, debajo, el japonés."""
+        c = self.p.card(a)
+        return {"text": shown(c), "sub": romaji(c)}
 
     def poster(self, a: int) -> str:
         c = self.p.media[a].get("coverImage") or {}
@@ -142,7 +148,7 @@ class Game:
         wrong = self.others(a, 3)
         if len(wrong) < 3:
             return None
-        opts = [{"text": self.title(x)} for x in (a, *wrong)]
+        opts = [self.named(x) for x in (a, *wrong)]
         return self.ask(kind, key, a, q, media, opts, 0, note)
 
     # --- con música ---
@@ -370,7 +376,7 @@ class Game:
             if len(four) < 4:
                 continue
             four.sort(key=lambda x: self.p.media[x]["seasonYear"])
-            opts = [{"text": self.title(x), "image": self.poster(x),
+            opts = [self.named(x) | {"image": self.poster(x),
                      "after": str(self.p.media[x]["seasonYear"])} for x in four]  # fmt: skip
             q = self.ask("antes", "-".join(map(str, four)), four[0], "¿Cuál se estrenó antes?",
                          {"type": "none"}, opts, 0)  # fmt: skip
@@ -411,7 +417,7 @@ class Game:
             if len(low) < 3:
                 continue
             four = [a, *low[:3]]
-            opts = [{"text": self.title(x), "image": self.poster(x),
+            opts = [self.named(x) | {"image": self.poster(x),
                      "after": f"{rated[x]:g}".replace(".", ",")} for x in four]  # fmt: skip
             q = self.ask("nota", "-".join(map(str, four)), a, "¿A cuál le pusiste más nota?",
                          {"type": "none"}, opts, 0)  # fmt: skip
@@ -456,7 +462,7 @@ class Game:
         return {"kind": "parejas", "key": f"parejas:{key}", "q": "Une cada personaje con su anime",
                 "media": {"type": "pairs"},
                 "left": [{"text": c["name"], "image": c["image"]} for _, c in four],
-                "options": [{"text": self.title(four[i][0]), "image": self.poster(four[i][0])}
+                "options": [self.named(four[i][0]) | {"image": self.poster(four[i][0])}
                             for i in right],
                 "pairs": [right.index(i) for i in range(4)],
                 "right": -1, "anime": self.p.card(four[0][0]), "note": ""}  # fmt: skip

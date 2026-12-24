@@ -26,6 +26,7 @@ from app import config, setup
 from app.debrid.base import DebridError
 from app.errors import KITSU_DOWN, plain
 from app.meta import kitsu
+from app.names import shown, with_en
 from app.parsing.release import SubsEs
 from app.picker import Picker, PlayError
 from app.player import Player
@@ -262,23 +263,25 @@ def _poster(a: dict) -> str:
 def _card(e: dict) -> dict:
     a = e.get("attributes") or {}
     titles = a.get("titles") or {}
-    return {
-        "id": e.get("id"),
-        "title": a.get("canonicalTitle") or titles.get("en_jp") or "",
-        "title_en": titles.get("en") or titles.get("en_us") or "",
-        "poster": _poster(a),
-        "year": (a.get("startDate") or "")[:4],
-        "episodes": a.get("episodeCount"),
-        "subtype": a.get("subtype") or "",
-        "status": a.get("status") or "",
-        "synopsis": a.get("synopsis") or "",
-        "banner": (
-            (a.get("coverImage") or {}).get("large")
-            or (a.get("coverImage") or {}).get("original")
-            or ""
-        ),
-        "rating": a.get("averageRating"),
-    }
+    return with_en(
+        {
+            "id": e.get("id"),
+            "title": a.get("canonicalTitle") or titles.get("en_jp") or "",
+            "title_en": titles.get("en") or titles.get("en_us") or "",
+            "poster": _poster(a),
+            "year": (a.get("startDate") or "")[:4],
+            "episodes": a.get("episodeCount"),
+            "subtype": a.get("subtype") or "",
+            "status": a.get("status") or "",
+            "synopsis": a.get("synopsis") or "",
+            "banner": (
+                (a.get("coverImage") or {}).get("large")
+                or (a.get("coverImage") or {}).get("original")
+                or ""
+            ),
+            "rating": a.get("averageRating"),
+        }
+    )
 
 
 # Filtros de búsqueda (valores que acepta Kitsu; medidos en vivo).
@@ -439,6 +442,7 @@ def relations_from(data: dict) -> list[dict]:
             continue
         a = anime[dest["id"]]
         out.append({"id": dest["id"], "title": a.get("canonicalTitle") or "",
+                    "title_en": _card({"attributes": a})["title_en"],
                     "poster": _poster(a), "year": (a.get("startDate") or "")[:4],
                     "subtype": a.get("subtype") or "", "role": role,
                     "label": REL_ROLES.get(role, "Relacionado")})  # fmt: skip
@@ -496,7 +500,7 @@ async def api_settings_save(request: Request) -> JSONResponse:
 @router.get("/api/history")
 async def api_history(request: Request) -> dict:
     state(request.app)
-    return {"items": request.app.state.history.recent()}
+    return {"items": [with_en(e) for e in request.app.state.history.recent()]}
 
 
 @router.post("/api/history/remove")
@@ -505,7 +509,7 @@ async def api_history_remove(request: Request) -> JSONResponse:
         return _deny(why)
     state(request.app)
     request.app.state.history.remove(str((await _json(request)).get("kitsu_id", "")))
-    return JSONResponse({"items": request.app.state.history.recent()})
+    return JSONResponse({"items": [with_en(e) for e in request.app.state.history.recent()]})
 
 
 @router.get("/api/progress")
@@ -638,7 +642,7 @@ async def pick_and_resolve(  # noqa: ANN201
     if meta.is_movie:
         ep = None
     title = meta.titles[0] if meta.titles else kitsu_id
-    st.title = title + (f" · Episodio {ep}" if ep is not None else "")
+    st.title = shown({"title": title}) + (f" · Episodio {ep}" if ep is not None else "")
     r = await core.ranked_for(app_, meta, ep)
     if chosen:
         order = [(rel, it, True) for rel, it in r.ranked if it.infohash == chosen.lower()]

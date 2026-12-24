@@ -1,6 +1,6 @@
 import httpx
 
-from app import config, foryou, webapp
+from app import config, foryou, names, webapp
 from app.watch import History
 from app.watchlist import Watchlist
 
@@ -130,7 +130,8 @@ def test_feed_end_to_end(tmp_path, monkeypatch) -> None:
         assert 206 not in {x["anime"]["anilist"] for x in got if x["kind"] == "sequel"}
         for x in got:
             if x["kind"] == "guess":
-                assert len(set(x["options"])) == 4 and x["anime"]["title"] in x["options"]
+                assert len({o["text"] for o in x["options"]}) == 4
+                assert x["options"][x["right"]]["text"] == names.shown(x["anime"])
 
 
 async def _none() -> list[int]:

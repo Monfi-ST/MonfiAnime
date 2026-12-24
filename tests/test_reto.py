@@ -70,7 +70,7 @@ async def test_every_game_has_one_right_answer(kind, tmp_path, monkeypatch) -> N
         good = q["options"][q["right"]]
         a = q["anime"]["anilist"]
         if kind in ("opening", "ending", "mudo", "ost", "escena", "portada", "zoom", "pistas"):
-            assert good["text"] == f"Anime {a}"
+            assert good["text"] == f"English {a}" and good["sub"] == f"Anime {a}"
         elif kind == "personaje":
             assert good["text"].startswith(f"P{a}-")
         elif kind == "intruso":

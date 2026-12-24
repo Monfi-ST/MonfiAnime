@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from app import config
 from app.cache import TTLCache
+from app.names import with_en
 
 log = logging.getLogger("monfianime.discover")
 router = APIRouter()
@@ -66,20 +67,22 @@ def build_query() -> tuple[str, dict]:
 def card(m: dict) -> dict:
     t = m.get("title") or {}
     cover = m.get("coverImage") or {}
-    return {
-        "anilist": m.get("id"),
-        "title": t.get("romaji") or t.get("english") or "",
-        "title_en": t.get("english") or "",
-        "poster": cover.get("extraLarge") or cover.get("large") or "",
-        "color": cover.get("color") or "",
-        "banner": m.get("bannerImage") or "",
-        "score": m.get("averageScore"),
-        "year": m.get("seasonYear"),
-        "format": FORMAT.get(m.get("format") or "", m.get("format") or ""),
-        "episodes": m.get("episodes"),
-        "airing": (m.get("nextAiringEpisode") or {}).get("episode"),
-        "genres": m.get("genres") or [],
-    }
+    return with_en(
+        {
+            "anilist": m.get("id"),
+            "title": t.get("romaji") or t.get("english") or "",
+            "title_en": t.get("english") or "",
+            "poster": cover.get("extraLarge") or cover.get("large") or "",
+            "color": cover.get("color") or "",
+            "banner": m.get("bannerImage") or "",
+            "score": m.get("averageScore"),
+            "year": m.get("seasonYear"),
+            "format": FORMAT.get(m.get("format") or "", m.get("format") or ""),
+            "episodes": m.get("episodes"),
+            "airing": (m.get("nextAiringEpisode") or {}).get("episode"),
+            "genres": m.get("genres") or [],
+        }
+    )
 
 
 SEASON_ES = {"WINTER": "invierno", "SPRING": "primavera", "SUMMER": "verano", "FALL": "otoño"}

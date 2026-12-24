@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from app import config
 from app.files import load_json, save_json
+from app.names import with_en
 from app.watch import Gone
 
 router = APIRouter()
@@ -54,9 +55,13 @@ def watchlist(app_) -> Watchlist:  # noqa: ANN001
     return app_.state.watchlist
 
 
+def shown_items(request: Request) -> list[dict]:
+    return [with_en(e) for e in watchlist(request.app).items()]
+
+
 @router.get("/api/watchlist")
 async def api_watchlist(request: Request) -> dict:
-    return {"items": watchlist(request.app).items()}
+    return {"items": shown_items(request)}
 
 
 @router.post("/api/watchlist")
@@ -75,4 +80,4 @@ async def api_watchlist_set(request: Request) -> JSONResponse:
         wl.add(kitsu_id, body)
     else:
         wl.remove(kitsu_id)
-    return JSONResponse({"items": wl.items()})
+    return JSONResponse({"items": shown_items(request)})

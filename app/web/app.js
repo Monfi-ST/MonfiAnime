@@ -22,6 +22,9 @@ const api = async (path, body) => {
 /* `net`: el servidor de este PC no contesta (se está reiniciando, se ha cerrado…). */
 const noAnswer = () => Object.assign(new Error("MonfiAnime no contesta. Suele volver solo en unos segundos."), { net: true });
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+/* Nombre que se enseña (inglés) y el japonés que va debajo. Al servidor se le manda siempre `title`. */
+const nm = (a) => a?.title_en || a?.title || "";
+const jp = (a) => (a?.title_en && a.title !== a.title_en ? a.title || "" : "");
 const size = (n) => n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : Math.round(n / 1048576) + " MB";
 const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -108,7 +111,7 @@ function paintPending() {
     $("button", box).onclick = () => go("pendientes");
     const g = el('<div class="wlgrid"></div>');
     for (const x of next.slice(0, 12)) {
-      const b = el(`<button title="${esc(x.title + "\n" + pendingLine(x))}" aria-label="${esc(x.title)}"><img src="${esc(x.poster)}" alt="" loading="lazy"></button>`);
+      const b = el(`<button title="${esc(nm(x) + "\n" + pendingLine(x))}" aria-label="${esc(nm(x))}"><img src="${esc(x.poster)}" alt="" loading="lazy"></button>`);
       b.onclick = () => go("anime/" + x.id);
       g.append(b);
     }
@@ -175,16 +178,16 @@ function card(a, sub, onClick) {
   $(".poster", c).append(...markers(a), el(SEEN_TAG));
   c.anime = a;
   paintSeen(c);
-  $(".ct", c).textContent = a.title;
+  $(".ct", c).textContent = nm(a);
   $(".cs", c).textContent = sub || "";
-  c.title = a.title_en && a.title_en !== a.title ? `${a.title}\n${a.title_en}` : a.title;
+  c.title = jp(a) ? `${nm(a)}\n${jp(a)}` : nm(a);
   c.onclick = onClick || (() => go("anime/" + a.id));
   return c;
 }
 
 /* Las secciones vienen de AniList; la ficha y los torrents usan Kitsu. */
 async function openFromAniList(a) {
-  toast("Abriendo " + a.title + "…");
+  toast("Abriendo " + nm(a) + "…");
   const r = await api(`/api/kitsu_for/${a.anilist}?title=` + encodeURIComponent(a.title));
   if (!r.kitsu_id) { toast(r.error || "No encuentro este anime", { spin: false, err: true }); hideToast(5000); return; }
   $("#toast").hidden = true;
@@ -336,14 +339,14 @@ async function rail() {
     const pct = it.resume?.dur ? Math.round(100 * it.resume.pos / it.resume.dur) : it.total ? Math.round(100 * it.watched / it.total) : 0;
     const row = el(`<div class="cw ${it.complete ? "complete" : ""} ${isNew(it) ? "new" : ""}" role="button" tabindex="0">
       ${it.poster ? `<img src="${esc(it.poster)}" alt="" loading="lazy">` : '<div class="ph"></div>'}
-      <div><b>${esc(it.title)}</b><span>${esc(progressLine(it, movie))}</span>
+      <div><b title="${esc(jp(it))}">${esc(nm(it))}</b><span>${esc(progressLine(it, movie))}</span>
         <div class="mini ${it.resume ? "partial" : ""}"><i style="width:${pct}%"></i></div></div>
-      <button class="x" title="Quitar de la lista (borra el progreso)" aria-label="Quitar ${esc(it.title)} de seguir viendo">✕</button></div>`);
+      <button class="x" title="Quitar de la lista (borra el progreso)" aria-label="Quitar ${esc(nm(it))} de seguir viendo">✕</button></div>`);
     row.onclick = () => go("anime/" + it.id);
     row.onkeydown = (e) => { if (e.key === "Enter") go("anime/" + it.id); };
     $(".x", row).onclick = async (e) => {
       e.stopPropagation();
-      if (!await ask({ title: "¿Quitar de Seguir viendo?", name: it.title, poster: it.poster, ok: "Quitar",
+      if (!await ask({ title: "¿Quitar de Seguir viendo?", name: nm(it), poster: it.poster, ok: "Quitar",
         text: it.watched ? `Se borra tu progreso (${it.watched} ${it.watched === 1 ? "episodio visto" : "episodios vistos"}).` : "Se borra por dónde ibas." })) return;
       row.style.opacity = ".3";
       await api("/api/history/remove", { kitsu_id: it.id });
@@ -404,11 +407,11 @@ async function seenView() {
       b.onclick = () => { seenSort = k; paint(); };
       return b;
     }));
-    const by = { score: (a, b) => (b.score ?? -1) - (a.score ?? -1) || b.ts - a.ts, ts: (a, b) => b.ts - a.ts, title: (a, b) => a.title.localeCompare(b.title) }[seenSort];
+    const by = { score: (a, b) => (b.score ?? -1) - (a.score ?? -1) || b.ts - a.ts, ts: (a, b) => b.ts - a.ts, title: (a, b) => nm(a).localeCompare(nm(b)) }[seenSort];
     const q = seenQ.toLowerCase();
-    g.replaceChildren(...items.filter((x) => x.title.toLowerCase().includes(q)).sort(by).map((x) => {
+    g.replaceChildren(...items.filter((x) => `${nm(x)} ${x.title}`.toLowerCase().includes(q)).sort(by).map((x) => {
       const w = el('<div class="seenc"></div>');
-      const c = card({ id: x.id, title: x.title, poster: x.poster }, x.watched ? `${x.watched} ${x.watched === 1 ? "episodio" : "episodios"}` : "Película");
+      const c = card({ id: x.id, title: x.title, title_en: x.title_en, poster: x.poster }, x.watched ? `${x.watched} ${x.watched === 1 ? "episodio" : "episodios"}` : "Película");
       c.querySelectorAll(".mk").forEach((m) => m.remove());
       $(".seentag", c)?.remove();
       c.anime = null; c.classList.remove("seen"); // aquí ya se sabe
@@ -472,7 +475,7 @@ function foundRow(r, have, changed) {
     box.hidden = img.hidden = !p;
     box.checked = !!p && r.on;
     if (p) img.src = p.poster;
-    $("b", row).textContent = p ? p.title : r.asked;
+    $("b", row).textContent = p ? nm(p) : r.asked;
     $("small", row).textContent = p ? [`«${r.asked}»`, info(p), have.has(p.id) ? "ya lo tenías" : ""].filter(Boolean).join(" · ") : "Sin elegir";
     other.textContent = panel ? "Cerrar" : p ? "¿Es otro?" : "Buscarlo";
   };
@@ -481,7 +484,7 @@ function foundRow(r, have, changed) {
     panel = el(`<div class="fpick"><form><input type="text" value="${esc(r.asked)}" aria-label="Buscar con otro nombre"><button>Buscar</button></form><div class="fopts"></div></div>`);
     const list = $(".fopts", panel), q = $("input", panel);
     const paint = (opts) => list.replaceChildren(...opts.map((p) => {
-      const b = el(`<button type="button" class="${r.on && p.id === r.options[r.pick]?.id ? "on" : ""}"><img src="${esc(p.poster)}" alt="" loading="lazy"><span><b>${esc(p.title)}</b><small>${esc(info(p))}</small></span></button>`);
+      const b = el(`<button type="button" class="${r.on && p.id === r.options[r.pick]?.id ? "on" : ""}"><img src="${esc(p.poster)}" alt="" loading="lazy"><span><b title="${esc(jp(p))}">${esc(nm(p))}</b><small>${esc(info(p))}</small></span></button>`);
       b.onclick = () => { r.options = opts; r.pick = opts.indexOf(p); r.on = true; close(); changed(); };
       return b;
     }));
@@ -567,14 +570,14 @@ async function askSeasons(out, list, review = false) {
     <div class="actions"><button class="btn ghost small"><span>Marcar todas</span></button></div></div>`);
   const sagas = new Map();
   const boxes = more.map((x) => {
-    const row = el(`<label class="frow"><input type="checkbox"><img src="${esc(x.poster)}" alt="" loading="lazy"><div><b>${esc(x.title)}</b><small>${esc([KIND[x.subtype] || x.subtype, x.year, x.total ? x.total + " eps" : ""].filter(Boolean).join(" · "))}</small></div></label>`);
+    const row = el(`<label class="frow"><input type="checkbox"><img src="${esc(x.poster)}" alt="" loading="lazy"><div><b title="${esc(jp(x))}">${esc(nm(x))}</b><small>${esc([KIND[x.subtype] || x.subtype, x.year, x.total ? x.total + " eps" : ""].filter(Boolean).join(" · "))}</small></div></label>`);
     const c = $("input", row);
     c.onchange = paint;
     (sagas.get(x.of) || sagas.set(x.of, []).get(x.of)).push([row, c]);
     return c;
   });
   for (const [of, rows] of sagas) {
-    const g = el(`<div class="sgroup"><div class="sh"><b>${esc(from[of]?.title || "")}</b><button type="button">La he visto entera</button></div><div class="flist"></div></div>`);
+    const g = el(`<div class="sgroup"><div class="sh"><b>${esc(nm(from[of]))}</b><button type="button">La he visto entera</button></div><div class="flist"></div></div>`);
     $(".flist", g).append(...rows.map((r) => r[0]));
     $("button", g).onclick = () => { const all = rows.every((r) => r[1].checked); rows.forEach((r) => { r[1].checked = !all; }); paint(); };
     s.append(g);
@@ -709,7 +712,7 @@ function makeReel(x, next) {
     v.dataset.play = "";
     sturdy(v, x.video, () => { stage.append(el('<div class="rfail">Este vídeo no carga ahora mismo.<br>Baja al siguiente.</div>')); });
     const song = `<h2>${esc(x.song || (x.type === "OP" ? "Opening" : "Ending"))}</h2>${x.artist ? `<p class="by">${esc(x.artist)}</p>` : ""}
-      <p><b>${esc(a.title)}</b> · ${x.type === "OP" ? "Opening" : "Ending"} ${esc(x.slug.replace(/\D+/g, ""))}${a.score != null ? ` · le pusiste un ${note(a.score)}` : ""}</p>`;
+      <p><b>${esc(nm(a))}</b>${jp(a) ? ` (${esc(jp(a))})` : ""} · ${x.type === "OP" ? "Opening" : "Ending"} ${esc(x.slug.replace(/\D+/g, ""))}${a.score != null ? ` · le pusiste un ${note(a.score)}` : ""}</p>`;
     const reveal = () => {
       info.innerHTML = song;
       act(IC.open, "Ver ficha", () => go("anime/" + a.id));
@@ -717,16 +720,17 @@ function makeReel(x, next) {
     if (!guess) reveal();
     else {
       info.innerHTML = `<h2>¿De qué anime es este ${x.type === "OP" ? "opening" : "ending"}?</h2><div class="opts"></div>`;
-      const btns = x.options.map((o, i) => el(`<button><kbd>${i + 1}</kbd><span>${esc(o)}</span></button>`));
+      const right = x.right ?? x.options.indexOf(a.title); // sin `right`: servidor aún sin reiniciar
+      const btns = x.options.map((o, i) => el(`<button><kbd>${i + 1}</kbd><span>${esc(o.text ?? o)}${o.sub ? `<small>${esc(o.sub)}</small>` : ""}</span></button>`));
       $(".opts", info).append(...btns);
       r.answer = (i) => {
         if (r.done) return;
         r.done = true;
-        const ok = x.options[i] === a.title;
+        const ok = i === right;
         let streak = 0;
         try { streak = ok ? +(localStorage.getItem("monfi.reels.streak") || 0) + 1 : 0; } catch (e) { /* nada */ }
         keep("monfi.reels.streak", streak);
-        btns.forEach((b, j) => { b.disabled = true; if (x.options[j] === a.title) b.classList.add("ok"); else if (j === i) b.classList.add("bad"); });
+        btns.forEach((b, j) => { b.disabled = true; if (j === right) b.classList.add("ok"); else if (j === i) b.classList.add("bad"); });
         stage.classList.remove("blur");
         setTimeout(() => {
           reveal();
@@ -737,7 +741,7 @@ function makeReel(x, next) {
     }
   } else if (x.kind === "voice") {
     const [first, ...rest] = x.roles;
-    const pic = (q, i) => `<button class="role ${i ? "hid" : ""}" data-i="${i}"><img src="${esc(q.image)}" alt=""><b>${esc(q.character)}</b><span>${esc(q.anime.title)}</span></button>`;
+    const pic = (q, i) => `<button class="role ${i ? "hid" : ""}" data-i="${i}"><img src="${esc(q.image)}" alt=""><b>${esc(q.character)}</b><span>${esc(nm(q.anime))}</span></button>`;
     stage.append(el(`<div class="roles">${pic(first, 0)}${rest.map((q, i) => pic(q, i + 1)).join("")}</div>`));
     info.innerHTML = `<h2>Esta voz te suena de más sitios</h2><p>¿Sabes a quién más le ha puesto voz quien hace de <b>${esc(first.character)}</b>? ${rest.length > 1 ? "Son todos de animes que has visto." : "Es de un anime que has visto."}</p>
       <div class="actions"><button class="btn primary small"><span>Descubrirlo</span></button></div>`;
@@ -770,12 +774,12 @@ function makeReel(x, next) {
     const tag = x.kind === "soon" ? (airing ? "Nueva temporada en emisión" : "Nueva temporada en camino") : x.kind === "sequel" ? (soon ? "Tiene continuación en camino" : airing ? "La continuación está en emisión" : "Te falta la continuación")
       : x.kind === "new" ? (soon ? "Próximamente" : "De esta temporada") : "Te puede gustar";
     const g = (x.genres || []).map((q) => GENRE[q] || q.toLowerCase());
-    const why = x.kind === "soon" ? `Vuelve <b>${esc(w.title)}</b>${w.score != null ? `, que tiene un ${note(w.score)} tuyo` : ", que ya has visto"}.` : x.kind === "sequel" ? `Sigue a <b>${esc(w.title)}</b>${w.score != null ? `, que tiene un ${note(w.score)} tuyo` : ", que ya has visto"}.`
-      : x.kind === "rec" ? `Porque ${w.score != null ? `le pusiste un ${note(w.score)} a` : "has visto"} <b>${esc(w.title)}</b>.`
+    const why = x.kind === "soon" ? `Vuelve <b>${esc(nm(w))}</b>${w.score != null ? `, que tiene un ${note(w.score)} tuyo` : ", que ya has visto"}.` : x.kind === "sequel" ? `Sigue a <b>${esc(nm(w))}</b>${w.score != null ? `, que tiene un ${note(w.score)} tuyo` : ", que ya has visto"}.`
+      : x.kind === "rec" ? `Porque ${w.score != null ? `le pusiste un ${note(w.score)} a` : "has visto"} <b>${esc(nm(w))}</b>.`
       : g.length ? `Es de ${esc(g.join(" y "))}, lo que más ves.` : "";
     const when = soon && ymd(a.start) ? "Se estrena: " + ymd(a.start) : a.next ? `Ep ${a.next.episode} ${whenAirs(a.next.airingAt)}` : "";
-    info.innerHTML = `<p class="tag">${tag}</p><h2>${esc(a.title)}</h2>${why ? `<p>${why}</p>` : ""}
-      <p class="by">${esc([a.title_en && a.title_en !== a.title ? a.title_en : "", a.format, a.year, a.episodes ? a.episodes + " eps" : "", a.score ? `★ ${(a.score / 10).toFixed(1)}` : "", when].filter(Boolean).join(" · "))}</p>`;
+    info.innerHTML = `<p class="tag">${tag}</p><h2>${esc(nm(a))}</h2>${why ? `<p>${why}</p>` : ""}
+      <p class="by">${esc([jp(a), a.format, a.year, a.episodes ? a.episodes + " eps" : "", a.score ? `★ ${(a.score / 10).toFixed(1)}` : "", when].filter(Boolean).join(" · "))}</p>`;
     const mk = act(MARK_ICON, "Pendiente", async () => { await toggleList(a, false); paint(); });
     const lt = act(LATER_ICON, "Algún día", async () => { await toggleList(a, true); paint(); });
     lt.classList.add("line");
@@ -999,8 +1003,8 @@ async function openAnime(id) {
     <div class="in">
       <div class="poster">${a.poster ? `<img src="${esc(a.poster)}" alt="">` : ""}</div>
       <div>
-        <h1>${esc(a.title)}</h1>
-        ${a.title_en && a.title_en !== a.title ? `<div class="hint" style="margin:-4px 0 12px;font-size:16px">${esc(a.title_en)}</div>` : ""}
+        <h1>${esc(nm(a))}</h1>
+        ${jp(a) ? `<div class="hint" style="margin:-4px 0 12px;font-size:16px">${esc(jp(a))}</div>` : ""}
         <div class="meta">${meta.map((m) => `<span>${esc(m)}</span>`).join("")}</div>
         <div class="prog" id="prog"></div>
         <div class="actions" id="actions"></div>
@@ -1058,7 +1062,7 @@ function sagaBox(i) {
     for (const x of items || []) {
       const st = x.status === "NOT_YET_RELEASED" ? "soon" : x.status === "RELEASING" ? "airing" : "";
       const b = el(`<button class="sgi">${x.poster ? `<img src="${esc(x.poster)}" alt="">` : '<div class="skel"></div>'}
-        <div><b>${esc(x.title)}</b><span>${esc([x.format || KIND[x.subtype], x.year, x.episodes ? x.episodes + " eps" : ""].filter(Boolean).join(" · "))}</span>
+        <div><b title="${esc(jp(x))}">${esc(nm(x))}</b><span>${esc([x.format || KIND[x.subtype], x.year, x.episodes ? x.episodes + " eps" : ""].filter(Boolean).join(" · "))}</span>
         ${st ? `<span class="${st}"> · ${esc(x.status_txt)}</span>` : ""}</div></button>`);
       b.anime = x;
       $("div:not(.skel)", b).append(el(SEEN_TAG));
@@ -1156,7 +1160,7 @@ async function openActor(va) {
     for (const r of roles) {
       if (r.anilist === current?.anilist) continue; // el que estás mirando
       const b = el(`<button class="ro">${r.poster ? `<img src="${esc(r.poster)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
-        <div><b>${esc(r.title)}</b><span>${esc([r.character, r.role, r.year].filter(Boolean).join(" · "))}</span>
+        <div><b title="${esc(jp(r))}">${esc(nm(r))}</b><span>${esc([r.character, r.role, r.year].filter(Boolean).join(" · "))}</span>
         ${r.mine ? `<em class="${r.mine === "seen" ? "" : "todo"}">${r.mine === "seen" ? "Lo has visto o empezado" : "En pendientes"}</em>` : ""}</div>
         ${r.character_image ? `<img src="${esc(r.character_image)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}</button>`);
       b.onclick = () => openFromAniList(r);
@@ -1232,7 +1236,7 @@ function paintProgress() {
     $("input", box).onkeydown = (e) => { if (e.key === "Enter") $('[data-a="upto"]', box).click(); };
     const reset = $('[data-a="reset"]', box);
     if (reset) reset.onclick = async () => {
-      if (await ask({ title: "¿Empezar de cero?", name: a.title, poster: a.poster, text: "Se borra todo lo que tienes marcado como visto.", ok: "Reiniciar" })) mark("reset");
+      if (await ask({ title: "¿Empezar de cero?", name: nm(a), poster: a.poster, text: "Se borra todo lo que tienes marcado como visto.", ok: "Reiniciar" })) mark("reset");
     };
   }
   const ep = movie ? null : p.next;
@@ -1255,7 +1259,7 @@ function paintProgress() {
     main.onclick = () => play(a.id, ep);
     act.append(main);
   }
-  const pick = el('<button class="btn ghost">Elegir versión</button>');
+  const pick = el('<button class="btn ghost">Elegir torrent</button>');
   pick.onclick = () => openEpisode(movie ? null : ep || 1);
   act.append(pick);
   const mb = el(`<button class="btn ghost mark" id="markBtn">${MARK_ICON}<span></span></button>`);
@@ -1353,11 +1357,11 @@ async function openEpisode(ep) {
   const label = ep ? "Episodio " + ep : "Película";
   const p = a.progress || { eps: {} }, v = p.eps?.[String(ep ?? 0)], st = epState(p, ep ?? 0);
   const stTxt = st === "done" ? "Visto ✓" : st === "partial" ? `A medias · ${clock(v.pos)} de ${clock(v.dur)}` : "Sin ver";
-  d.innerHTML = `<div class="dh"><h3>${label}<small>${esc(a.title)}</small></h3><button class="close" aria-label="Cerrar">✕</button></div>
+  d.innerHTML = `<div class="dh"><h3>${label}<small>${esc(nm(a))}</small></h3><button class="close" aria-label="Cerrar">✕</button></div>
     <div class="epstate ${st}"><b>${stTxt}</b><span class="marks"></span></div>
     <div class="actions" style="margin-top:14px" id="dActs"></div>
-    <p class="hint">Normalmente basta con ese botón: elige solo la mejor versión. Si no te convence la que sale, aquí tienes las demás.</p>
-    <h2 style="margin-top:22px">Todas las versiones</h2><div class="list"><div class="empty"><div class="spin" style="margin:0 auto 10px"></div>Buscando y comprobando cuáles funcionan…</div></div>`;
+    <p class="hint">Normalmente basta con ese botón: elige solo el mejor torrent. Si no te convence el que sale, aquí tienes los demás.</p>
+    <h2 style="margin-top:22px">Todos los torrents</h2><div class="list"><div class="empty"><div class="spin" style="margin:0 auto 10px"></div>Buscando y comprobando cuáles funcionan…</div></div>`;
   d.hidden = false; $("#scrim").hidden = false; d.scrollTop = 0;
   $(".close", d).onclick = closeDrawer;
   const acts = $("#dActs", d);
@@ -1515,7 +1519,7 @@ async function settingsView() {
   if (!REMOTE) sw("auto_next", "Siguiente episodio automático", "Al acabar, MPV pasa solo al siguiente en la misma ventana. En los últimos segundos sale una tarjeta: Enter para verlo ya, Esc para quedarte. Mayús+N lo pone en cualquier momento.");
   sw("audio_es", "Audio en español primero", "Pone delante los torrents con doblaje en español (lo saben los de nekoBT) y MPV usa ese audio. Con doblaje no espera a los subtítulos.");
   sw("packs", "Permitir packs", "Temporadas completas (batch) en la elección automática.", adv);
-  sw("show_unplayable", "Ver también lo no disponible", "En «Elegir versión», enseñar lo bloqueado o que no está en caché.", adv);
+  sw("show_unplayable", "Ver también lo no disponible", "En «Elegir torrent», enseñar lo bloqueado o que no está en caché.", adv);
   const size = el(`<div class="field"><label>Tamaño máximo por episodio<small>En GB. 0 = sin límite (los packs no cuentan).</small></label><div><input type="number" min="0" max="500" step="0.5" value="${PREFS.max_size_gb}"></div></div>`);
   $("input", size).onchange = (e) => save({ max_size_gb: +e.target.value || 0 });
   adv.append(size);
@@ -1854,7 +1858,7 @@ async function remotePlay(kitsuId, ep, infohash, fromStart) {
   const r = await api("/api/rplay", { kitsu_id: kitsuId, ep, infohash, from_start: fromStart }).catch((e) => ({ error: e.message }));
   if (!r.ok) { toast(r.error || "No se pudo preparar", { spin: false, err: true }); hideToast(6000); return; }
   rid = r.id;
-  const title = current?.id === kitsuId ? current.title : "";
+  const title = current?.id === kitsuId ? nm(current) : "";
   showSheet(`<h3>${esc(title)}${ep ? ` <small>Episodio ${ep}</small>` : ""}</h3>
     <div class="sstate"><div class="spin"></div><div><b id="sText">Buscando el episodio…</b><span id="sSub"></span>
     <div class="bar" id="sBar" hidden><i></i></div></div></div>
@@ -1918,7 +1922,7 @@ document.addEventListener("visibilitychange", () => {
   showSheet(`<h3>¿Has terminado ${what}?</h3><p>${esc(a.title)}</p>
     <div class="sacts"><button class="btn primary" id="sYes">Sí, marcar como visto</button><button class="btn ghost" id="sNo">No, aún no</button></div>`);
   $("#sYes").onclick = async () => {
-    await api("/api/progress", { kitsu_id: a.kitsu_id, action: "watched", ep: a.ep ?? 0, title: a.title });
+    await api("/api/progress", { kitsu_id: a.kitsu_id, action: "watched", ep: a.ep ?? 0 });
     hideSheet(); rail(); refreshProgress();
   };
   $("#sNo").onclick = () => { hideSheet(); rail(); refreshProgress(); };

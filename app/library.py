@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from app.discover import KITSU
 from app.info import _known_ids, _query, anilist_to_kitsu, kitsu_to_anilist
+from app.names import with_en
 from app.watchlist import watchlist
 
 log = logging.getLogger("monfianime.library")
@@ -236,7 +237,7 @@ async def _body(request: Request) -> tuple[dict, JSONResponse | None]:
 
 @router.get("/api/library")
 async def api_library(request: Request) -> dict:
-    return {"items": _hist(request).finished()}
+    return {"items": [with_en(e) for e in _hist(request).finished()]}
 
 
 @router.get("/api/library/seen")
@@ -315,4 +316,4 @@ async def api_import(request: Request) -> JSONResponse:
     for x in items:
         if x["id"] in pending:
             wl.remove(x["id"])
-    return JSONResponse({"added": n, "items": _hist(request).finished()})
+    return JSONResponse({"added": n, "items": [with_en(e) for e in _hist(request).finished()]})

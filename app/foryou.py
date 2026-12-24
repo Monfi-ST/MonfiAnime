@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 
 from app import config
 from app.info import _known_ids, _query, _rel_card, norm
+from app.names import romaji, shown, with_en
 from app.watch import eps_of, summary
 from app.watchlist import watchlist
 
@@ -238,10 +239,11 @@ class Profile:
     def card(self, a: int) -> dict:
         m, s = self.media[a], self.seen[a]
         t = m.get("title") or {}
-        return {"anilist": a, "id": s["kitsu"], "title": t.get("romaji") or t.get("english") or "",
+        return with_en({"anilist": a, "id": s["kitsu"],
+                "title": t.get("romaji") or t.get("english") or "",
                 "title_en": t.get("english") or "", "score": s["score"],
                 "poster": (m.get("coverImage") or {}).get("large") or s["poster"] or "",
-                "banner": m.get("bannerImage") or ""}  # fmt: skip
+                "banner": m.get("bannerImage") or ""})  # fmt: skip
 
     def voices(self) -> list[dict]:
         """Actores que has oído en dos o más historias distintas."""
@@ -367,9 +369,13 @@ class Feed:
                 if len(others) < 3:
                     return None
                 wrong = [self.rng.choice(x) for x in self.rng.sample(list(others.values()), 3)]
-                names = [reel["anime"]["title"], *(self.p.card(b)["title"] for b in wrong)]
+                cards = [reel["anime"], *map(self.p.card, wrong)]
+                names = [{"text": shown(c), "sub": romaji(c)} for c in cards]
                 self.rng.shuffle(names)
                 reel["options"] = names
+                reel["right"] = names.index(
+                    {"text": shown(reel["anime"]), "sub": romaji(reel["anime"])}
+                )
             self.recent.append(a)
             return reel
         return None
@@ -563,7 +569,7 @@ async def api_soon(request: Request) -> dict:
         return (m["status"] != "RELEASING", *known)
 
     found.sort(key=lambda x: when(x[0]))
-    return {"items": [_reel(m) | {"of": prof.card(a)["title"]} for m, a in found]}
+    return {"items": [_reel(m) | {"of": shown(prof.card(a))} for m, a in found]}
 
 
 @router.get("/api/foryou")

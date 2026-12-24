@@ -271,7 +271,7 @@ function makeQuestion(x, ctx) {
     me.vol();
     const a = x.anime;
     foot.replaceChildren(el(`<div class="qres"><div><p class="verdict ${ok ? "ok" : "bad"}">${skipped ? "Esta no ha cargado" : ok ? ["", "¡Por los pelos!", "¡Bien!", "¡Perfecto!"][n] : "Esta vez no"} ${ok ? stars(n) : ""}</p>
-      ${x.note ? `<p>${esc(x.note)}</p>` : ""}<button class="link">${esc(a.title)} · ver ficha</button></div></div>`));
+      ${x.note ? `<p>${esc(x.note)}</p>` : ""}<button class="link">${esc(nm(a))} · ver ficha</button></div></div>`));
     $(".link", foot).onclick = () => (a.id ? go("anime/" + a.id) : openFromAniList(a));
     const b = el(`<button class="btn primary"><span>${ctx.last ? "Ver resultado" : "Siguiente"}</span></button>`);
     me.next = () => { me.next = null; me.stop(); ctx.next(); };
@@ -333,7 +333,7 @@ function finishDay(box, items, got, info) {
   const sum = got.reduce((a, b) => a + b, 0), max = items.length * 3, pct = sum / max;
   const line = pct === 1 ? "Perfecto. No hay más que decir." : pct >= 0.8 ? "Nivel experto: poco se te escapa." : pct >= 0.55 ? "Muy bien. Se nota que prestas atención." : pct >= 0.3 ? "No está mal. Mañana, más." : "Hoy no era tu día. Mañana, revancha.";
   const d = el(`<div class="qend"><p class="when">Reto del día</p><h1>${sum}<small> de ${max}</small></h1><p class="lead">${line}</p>
-    <ul class="qlist">${items.map((x, i) => `<li><button title="${esc(x.anime.title)}"><img src="${esc(x.anime.poster)}" alt=""></button><span>${esc(GAMES[x.kind][0])}</span>${stars(got[i] ?? 0)}</li>`).join("")}</ul>
+    <ul class="qlist">${items.map((x, i) => `<li><button title="${esc(nm(x.anime))}"><img src="${esc(x.anime.poster)}" alt=""></button><span>${esc(GAMES[x.kind][0])}</span>${stars(got[i] ?? 0)}</li>`).join("")}</ul>
     <p class="lead">${info.streak > 1 ? `Llevas <b>${info.streak} días seguidos</b>.` : "Vuelve mañana y empieza una racha."}</p>
     <div class="actions"><button class="btn primary"><span>Copiar resultado</span></button><button class="btn ghost" data-go="reto"><span>Más minijuegos</span></button></div></div>`);
   d.querySelectorAll(".qlist button").forEach((b, i) => { b.onclick = () => { const a = items[i].anime; a.id ? go("anime/" + a.id) : openFromAniList(a); }; });
@@ -370,7 +370,7 @@ async function resumenView() {
   card("hero2", `<p class="when">Tu vida anime</p><h1><span data-n="${r.hours}">${N(r.hours)}</span> horas</h1>
     <p class="lead">${days >= 2 ? `Son <b>${N(days)} días</b> enteros viendo anime. Cero arrepentimientos.` : "Y esto no ha hecho más que empezar."}</p>
     <ul class="facts3"><li><b data-n="${r.animes}">${N(r.animes)}</b>${r.animes === 1 ? "anime" : "animes"}</li><li><b data-n="${r.episodes}">${N(r.episodes)}</b>episodios</li>${r.films ? `<li><b data-n="${r.films}">${N(r.films)}</b>${r.films === 1 ? "película" : "películas"}</li>` : ""}</ul>`);
-  if (r.top.length) open(card("podium", `<p class="t">Lo mejor que has visto</p><div class="pod">${r.top.map((a, i) => `<button data-i="${i}"><img src="${esc(a.poster)}" alt="" loading="lazy"><b>${note(a.score)}</b><span>${esc(a.title)}</span></button>`).join("")}</div>`), r.top);
+  if (r.top.length) open(card("podium", `<p class="t">Lo mejor que has visto</p><div class="pod">${r.top.map((a, i) => `<button data-i="${i}"><img src="${esc(a.poster)}" alt="" loading="lazy"><b>${note(a.score)}</b><span>${esc(nm(a))}</span></button>`).join("")}</div>`), r.top);
   if (r.soul) card("soul", `<p class="t">Eres…</p><h2>${esc(r.soul.name)}</h2><p>${esc(r.soul.text)}</p><p class="hint">Ves mucho más ${esc(r.soul.genre)} de lo normal.</p>`);
   if (r.genres.length) card("bars", `<p class="t">Lo que más ves</p>${r.genres.map((g) => `<div class="gb"><span>${esc(g.name)}</span><i><u style="--w:${Math.round(100 * g.n / r.genres[0].n)}%"></u></i><b>${g.pct} %</b></div>`).join("")}`);
   if (r.mean != null && r.rated >= 5) {
@@ -380,7 +380,7 @@ async function resumenView() {
       <p>${gap == null || Math.abs(gap) < 0.2 ? "Puntúas casi igual que el resto del mundo." : gap < 0 ? `Pones <b>${note(Math.abs(gap).toFixed(1))} menos</b> que el resto del mundo. Contigo hay que ganárselo.` : `Pones <b>${note(gap.toFixed(1))} más</b> que el resto del mundo. Qué buen corazón.`}</p>`);
   }
   const duel = [r.love && ["Tu tesoro escondido", r.love, "A ti te encantó; el resto le da un"], r.hate && [r.hate.world >= 7.5 ? "No entiendes el hype" : "No te convenció", r.hate, r.hate.world >= 7.5 ? "Todos lo adoran: la media es un" : "El resto le da un"]].filter(Boolean);
-  for (const [t, a, txt] of duel) open(card("duel", `<p class="t">${t}</p><button data-i="0"><img src="${esc(a.poster)}" alt="" loading="lazy"></button><div><h3>${esc(a.title)}</h3><p>Le pusiste un <b>${note(a.score)}</b>. ${txt} ${note(a.world.toFixed(1))}.</p></div>`), [a]);
+  for (const [t, a, txt] of duel) open(card("duel", `<p class="t">${t}</p><button data-i="0"><img src="${esc(a.poster)}" alt="" loading="lazy"></button><div><h3>${esc(nm(a))}</h3><p>Le pusiste un <b>${note(a.score)}</b>. ${txt} ${note(a.world.toFixed(1))}.</p></div>`), [a]);
   if (r.voices.length) {
     const c = card("voices2", `<p class="t">Las voces que más has oído</p>${r.voices.map((v, i) => `<button data-v="${i}">${v.image ? `<img src="${esc(v.image)}" alt="" loading="lazy">` : ""}<div><b>${esc(v.name)}</b><span>En ${v.n} historias</span><small>${esc(v.roles.join(", "))}</small></div></button>`).join("")}`);
     c.querySelectorAll("[data-v]").forEach((b) => { b.onclick = () => openActor(r.voices[+b.dataset.v]); });
@@ -389,9 +389,9 @@ async function resumenView() {
   if (r.years.length > 2) {
     const top = Math.max(...r.years.map((y) => y.n)), best = r.years.find((y) => y.n === top);
     open(card("years", `<p class="t">De qué época son</p><div class="yb" role="img" aria-label="Animes por año de estreno">${r.years.map((y) => `<i title="${y.y}: ${y.n}" style="--h:${Math.round(100 * y.n / top)}%" class="${y === best ? "peak" : ""}"></i>`).join("")}</div>
-      <div class="yl"><span>${r.years[0].y}</span><span>${r.years.at(-1).y}</span></div><p>Tu mejor cosecha es la de <b>${best.y}</b>, con ${plural(best.n, "anime", "animes")}.${r.oldest ? ` El más antiguo, <button class="link" data-i="0">${esc(r.oldest.title)}</button> (${r.oldest.year}).` : ""}</p>`), [r.oldest]);
+      <div class="yl"><span>${r.years[0].y}</span><span>${r.years.at(-1).y}</span></div><p>Tu mejor cosecha es la de <b>${best.y}</b>, con ${plural(best.n, "anime", "animes")}.${r.oldest ? ` El más antiguo, <button class="link" data-i="0">${esc(nm(r.oldest))}</button> (${r.oldest.year}).` : ""}</p>`), [r.oldest]);
   }
-  if (r.longest && r.longest.n >= 50) open(card("duel", `<p class="t">Tu maratón</p><button data-i="0"><img src="${esc(r.longest.poster)}" alt="" loading="lazy"></button><div><h3>${esc(r.longest.title)}</h3><p><b>${N(r.longest.n)} episodios</b> de una misma serie. Respeto.</p></div>`), [r.longest]);
+  if (r.longest && r.longest.n >= 50) open(card("duel", `<p class="t">Tu maratón</p><button data-i="0"><img src="${esc(r.longest.poster)}" alt="" loading="lazy"></button><div><h3>${esc(nm(r.longest))}</h3><p><b>${N(r.longest.n)} episodios</b> de una misma serie. Respeto.</p></div>`), [r.longest]);
   const end = el(`<div class="actions sumacts"><button class="btn primary"><span>Guardar como imagen</span></button><button class="btn ghost" data-go="reto"><span>Ponte a prueba</span></button></div>`);
   $(".btn", end).onclick = async (e) => {
     const b = e.currentTarget; b.disabled = true;
@@ -448,7 +448,7 @@ async function saveSummary(r) {
       if (pics[i]) { const s = Math.max(w / pics[i].width, h / pics[i].height); g.drawImage(pics[i], x + (w - pics[i].width * s) / 2, t + (h - pics[i].height * s) / 2, pics[i].width * s, pics[i].height * s); }
       g.restore();
       T(a.score == null ? "" : note(a.score), x, t + h + 42, H1(34), "#fff");
-      T(a.title, x, t + h + 74, P(23), "#a59ab8", "left", w);
+      T(nm(a), x, t + h + 74, P(23), "#a59ab8", "left", w);
     });
     y += 40 + h + 130;
   }

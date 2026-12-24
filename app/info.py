@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from app import config
 from app.cache import TTLCache
 from app.discover import ANILIST, FORMAT, KITSU
+from app.names import with_en
 from app.watchlist import watchlist
 
 log = logging.getLogger("monfianime.info")
@@ -268,17 +269,19 @@ def cast_from(chars: dict) -> dict:
 
 def _rel_card(n: dict) -> dict:
     t = n.get("title") or {}
-    return {
-        "anilist": n["id"],
-        "title": t.get("romaji") or t.get("english") or "",
-        "title_en": t.get("english") or "",
-        "poster": (n.get("coverImage") or {}).get("large") or "",
-        "year": n.get("seasonYear") or (n.get("startDate") or {}).get("year"),
-        "format": FORMAT.get(n.get("format") or "", n.get("format") or ""),
-        "episodes": n.get("episodes"),
-        "status": n.get("status") or "",
-        "status_txt": STATUS.get(n.get("status") or "", ""),
-    }
+    return with_en(
+        {
+            "anilist": n["id"],
+            "title": t.get("romaji") or t.get("english") or "",
+            "title_en": t.get("english") or "",
+            "poster": (n.get("coverImage") or {}).get("large") or "",
+            "year": n.get("seasonYear") or (n.get("startDate") or {}).get("year"),
+            "format": FORMAT.get(n.get("format") or "", n.get("format") or ""),
+            "episodes": n.get("episodes"),
+            "status": n.get("status") or "",
+            "status_txt": STATUS.get(n.get("status") or "", ""),
+        }
+    )
 
 
 def info_from(m: dict) -> dict:
@@ -391,7 +394,7 @@ def mark_known(roles: list[dict], history: list[dict], pending: list[dict]) -> l
     todo_ids = {e.get("anilist") for e in pending} - {None}
     out = []
     for r in roles:
-        names = {norm(r["title"]), norm(r["title_en"])}
+        names = {norm(r["title"]), norm(r["title_en"])} - {""}
         mine = "seen" if names & seen else ""
         if not mine and (names & todo or r["anilist"] in todo_ids):
             mine = "pending"
