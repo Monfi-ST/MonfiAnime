@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
@@ -25,6 +26,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from app import config, setup
 from app.debrid.base import DebridError
 from app.errors import KITSU_DOWN, plain
+from app.history import RAW
 from app.meta import kitsu
 from app.names import shown, with_en
 from app.parsing.release import SubsEs
@@ -140,6 +142,50 @@ def state(app_) -> PlayState:  # noqa: ANN001
 # --- elección automática ---------------------------------------------------------------
 
 
+# Sin subs en inglés ni en español: raws japonesas y releases de otros idiomas.
+_OTHER = re.compile(
+    r"[\u0400-\u04ff]|\b(?:VOSTFR|SUBFRENCH|FRENCH|VF|VOSTA|ITA|iTALiAN|GERMAN"
+    r"|GER[ .-]?(?:SUB|DUB)"
+    r"|Napisy|POLISH|Legendado|Dublado|PT-?BR|RUS(?:SIAN)?|ARABIC|TURKISH|MPEG2)\b|\.ts$",
+    re.IGNORECASE,
+)
+_ENGLISH = re.compile(r"\b(?:ENG(?:LISH)?|Multi[ .-]?Subs?|Dual[ .-]?Audio)\b", re.IGNORECASE)
+
+
+def language(rel, it, no_es: bool = False) -> str:  # noqa: ANN001
+    """Subtítulos que cabe esperar: es | multi | en | other. "en" = se traduce."""
+    if rel.subs_es >= SubsEs.EXPLICIT and not no_es:
+        return "es"
+    if it.subs:  # comprobado por nekoBT
+        return "en" if any(s.startswith("en") for s in it.subs) else "other"
+    if rel.subs_es == SubsEs.MULTI:
+        return "en" if no_es else "multi"
+    if _ENGLISH.search(it.title):
+        return "en"
+    if _OTHER.search(it.title) or RAW.search(rel.group or "") or RAW.search(it.title):
+        return "other"
+    return "en"
+
+
+def pref_key(rel, it, r, p: dict, untranslatable: set | frozenset = frozenset()) -> tuple:  # noqa: ANN001
+    """Tus opciones, de más a menos: audio en español (si lo pides), subs en español y
+    calidad. Lo que está en otro idioma (ni español ni inglés), al final."""
+    res = rel.resolution or 0
+    lang = language(rel, it, it.infohash in r.no_es)
+    es = lang == "es"
+    bad = it.infohash in untranslatable or lang == "other"
+    hi = res >= p["min_res"] and (es or not bad)
+    if p["priority"] == "quality":
+        key = (int(not es and bad), -res, not es)
+    else:
+        key = (
+            0 if es and hi else 1 if hi else 2 if es else 4 if lang == "other" else 3,
+            -res,
+            False,
+        )
+    return (not it.audio_es, *key) if p["audio_es"] else key
+
+
 def play_order(
     r,  # noqa: ANN001
     prefs: dict | None = None,
@@ -169,14 +215,7 @@ def play_order(
             continue
         if p["max_size_gb"] and not rel.is_pack and it.size > p["max_size_gb"] * 1024**3:
             continue
-        es = rel.subs_es >= SubsEs.EXPLICIT and it.infohash not in r.no_es
-        hi = res >= p["min_res"] and (es or it.infohash not in untranslatable)
-        if p["priority"] == "quality":
-            key = (int(not es and it.infohash in untranslatable), -res, not es)
-        else:
-            key = (0 if es and hi else 1 if hi else 2 if es else 3, -res, False)
-        if p["audio_es"]:  # doblaje antes que nada; dentro, el orden de siempre
-            key = (not it.audio_es, *key)
+        key = pref_key(rel, it, r, p, untranslatable)
         out.append((key, st != ProbeStatus.CACHED, i, rel, it))
     out.sort(key=lambda x: (x[0], x[1], x[2]))
     return [(rel, it, not unknown) for _, unknown, _, rel, it in out]
@@ -187,6 +226,25 @@ def _untranslatable(app_) -> set[str]:  # noqa: ANN001
     así que bajan como si no tuvieran buena calidad."""
     subs = getattr(app_.state, "subs", None)
     return getattr(subs, "signs_only", set())
+
+
+_SECTION = {  # primero lo que se puede ver ya; lo bloqueado, al final
+    ProbeStatus.CACHED: 0, None: 1, ProbeStatus.NOT_CACHED: 3,
+    ProbeStatus.UNAVAILABLE: 4, ProbeStatus.BLOCKED: 4, ProbeStatus.DEAD: 5,
+}  # fmt: skip
+
+
+def list_order(r, prefs: dict, untranslatable: set | frozenset = frozenset()) -> list[tuple]:  # noqa: ANN001
+    """La lista de la app: por estado y, dentro, según tus opciones."""
+
+    def key(x: tuple) -> tuple:
+        rel, it = x
+        st, est = r.statuses.get(it.infohash), r.estimates.get(it.infohash)
+        section = 2 if st is None and est is not None and est.likely_blocked else _SECTION[st]
+        too_big = (rel.resolution or 0) > prefs["max_res"]
+        return (section, too_big, pref_key(rel, it, r, prefs, untranslatable))
+
+    return sorted(r.ranked, key=key)
 
 
 def stream_item(r, rel, it, checking: bool = False) -> dict:  # noqa: ANN001
@@ -209,6 +267,7 @@ def stream_item(r, rel, it, checking: bool = False) -> dict:  # noqa: ANN001
         "seeders": it.seeders,
         "pack": rel.is_pack,
         "es": es,
+        "lang": language(rel, it, it.infohash in r.no_es),
         "status": status,
         "provider": "tb" if it.infohash in r.via_tb else "rd",
         "audio_es": it.audio_es,
@@ -464,9 +523,7 @@ async def api_streams(request: Request, kitsu_id: str, ep: int | None = None) ->
     r = await core.ranked_for(request.app, meta, ep)
     prefs = settings(request.app).data
     auto = play_order(r, prefs, _untranslatable(request.app))
-    ranked = r.ranked
-    if prefs["audio_es"]:
-        ranked = sorted(ranked, key=lambda x: not x[1].audio_es)
+    ranked = list_order(r, prefs, _untranslatable(request.app))
     prober = request.app.state.prober
     checking = prober.in_flight
     return JSONResponse(

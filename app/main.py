@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Coroutine, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -469,6 +469,18 @@ def estimates_for(
     return hist, estimates
 
 
+def interleave(pref: list, chance: list, key: Callable[[Any], str]) -> list:
+    """Uno de lo que prefieres, uno de lo que más pinta tiene de funcionar, y así. Si lo que
+    prefieres está bloqueado, enseguida aparece algo que va, y al revés no se pierde."""
+    out, seen = [], set()
+    for pair in zip(pref, chance, strict=True):
+        for x in pair:
+            if key(x) not in seen:
+                seen.add(key(x))
+                out.append(x)
+    return out
+
+
 def probe_order(
     ranked: list[Pair], hist: History | None, estimates: Mapping[str, Estimate]
 ) -> list[Pair]:
@@ -480,9 +492,15 @@ def probe_order(
     if hist.hostile:
         return sorted(ranked, key=lambda p: (*hist.atypical_key(p[0]), idx[p[1].infohash]))
     none = Estimate(0.0, 0.0, False, "")
-    return sorted(
-        ranked,
-        key=lambda p: (-estimates.get(p[1].infohash, none).p_cached, idx[p[1].infohash]),
+
+    def est(p: Pair) -> Estimate:
+        return estimates.get(p[1].infohash, none)
+
+    good = [p for p in ranked if not est(p).likely_blocked]
+    chance = sorted(good, key=lambda p: (-est(p).p_cached, idx[p[1].infohash]))
+    # Con idioma o calidad por encima (`ranked`) y con más opciones de ir, a medias.
+    return interleave(chance, good, lambda p: p[1].infohash) + sorted(
+        (p for p in ranked if est(p).likely_blocked), key=lambda p: -est(p).p_cached
     )
 
 
@@ -504,7 +522,15 @@ def schedule_probes(
         ep,
         meta.season,
         priority,
-        must=frozenset(it.infohash for rel, it in ranked if rel.subs_es >= SubsEs.EXPLICIT),
+        # Lo que casi seguro está bloqueado no gasta cupo si ya hay bastantes que funcionan.
+        must=frozenset(
+            it.infohash
+            for rel, it in ranked
+            if rel.subs_es >= SubsEs.EXPLICIT
+            and not (
+                estimates and it.infohash in estimates and estimates[it.infohash].likely_blocked
+            )
+        ),
     )
 
 

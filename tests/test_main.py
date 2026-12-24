@@ -100,8 +100,9 @@ def test_stream_kitsu(monkeypatch) -> None:
         assert "ep=5&s=2" in s["url"]
         assert s["behaviorHints"]["bingeGroup"].startswith("monfianime|")
     assert all(" - 05 " in s["title"] for s in streams)
-    # Erai-raws (MultiSub) va por delante de los raws sin subs
-    assert streams[0]["name"].startswith("🌐")
+    # Dentro de lo que RD suele bloquear (WEB-DL), Erai-raws (MultiSub) va antes que lo demás
+    blocked = [s["name"] for s in streams if "❔" in s["name"]]
+    assert "🌐" in blocked[0] and "❔" not in streams[0]["name"]
 
 
 def test_stream_imdb_empty(monkeypatch) -> None:

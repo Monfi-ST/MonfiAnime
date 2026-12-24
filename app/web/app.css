@@ -770,3 +770,11 @@ input:focus{border-color:var(--p)}
 .webcard p{margin:6px 0 0;max-width:60ch;color:var(--muted)}
 .webcard .actions{margin:0}
 .webcard a.btn{text-decoration:none}
+
+/* Lista de torrents por estado */
+.tparts,.tparts details{display:grid;gap:8px}
+.tpart{margin:14px 0 2px;font-size:17px;display:flex;align-items:center;gap:8px}
+.tpart small{font:600 13px var(--body,inherit);color:var(--muted);background:var(--glass);border:1px solid var(--line);border-radius:999px;padding:1px 9px}
+.tparts details:not([open])>.item{display:none}
+summary.tpart{cursor:pointer;color:var(--muted)}
+.chip.bad{color:var(--bad)}

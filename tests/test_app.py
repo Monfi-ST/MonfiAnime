@@ -2,6 +2,7 @@
 
 import json
 import time
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -97,6 +98,34 @@ def test_play_order_prefers_es_1080_then_1080_then_es() -> None:
     # Si b solo trae subs ingleses de carteles (la IA no puede), baja detrás de a.
     order = webapp.play_order(R(list(p.values()), st, est), untranslatable={"b" * 40})
     assert [it.infohash[0] for _, it, _ in order] == ["c", "a", "b"]
+
+
+def test_list_ready_first_and_then_your_options() -> None:
+    names = {
+        "a": "[A] Show - 01 [1080p][Español]",  # bloqueado
+        "b": "[B] Show - 01 [1080p]",
+        "c": "[C] Show - 01 [720p][Español]",
+        "d": "[D] Show - 01 [1080p][Español]",  # sin comprobar
+        "e": "Шоу / Show [01 из 12] WEBRip 1080p",
+        "f": "Show S01E01 1080p WEB H264-SUGOI",
+    }
+    p = [(parse_release(t), _item(t, k)) for k, t in names.items()]
+    st = {k * 40: ProbeStatus.CACHED for k in "bcef"} | {"a" * 40: ProbeStatus.BLOCKED}
+    got = [it.infohash[0] for _, it in webapp.list_order(R(p, st), webapp.DEFAULTS)]
+    assert got == ["b", "f", "c", "e", "d", "a"]
+    assert [x[1].infohash[0] for x in webapp.play_order(R(p, st))] == ["d", "b", "f", "c", "e"]
+
+
+def test_language_guess() -> None:
+    def lang(t: str, **kw) -> str:
+        return webapp.language(parse_release(t), replace(_item(t, "a"), **kw))
+
+    assert lang("[SubsPlease] Show - 01 (1080p)") == "en"
+    assert lang("[Erai-raws] Show - 01 [1080p][MultiSub]") == "multi"
+    assert lang("[NanakoRaws] Show S2 - 02 (CBC TV 1080p HEVC AAC)") == "other"
+    assert lang("Show S02E02 MULTi 1080p WEB x264-X (VF, FRENCH, VOSTFR)") == "other"
+    assert lang("Show S02E02 MULTi 1080p WEB x264-X (VF, FRENCH)", subs=("en", "fr")) == "en"
+    assert lang("The.Show.S02E02.1080p.ENG.ITA.JAP.H264-TBK") == "en"
 
 
 # --- IA local ----------------------------------------------------------------------

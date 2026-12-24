@@ -1344,7 +1344,7 @@ function renderEpisodes() {
 }
 
 /* ---------- panel del episodio: ver automático o elegir torrent ---------- */
-const ES = { verified: ["ES ✓", "es"], title: ["ES", "es"], multi: ["MULTI-SUBS", ""], no: ["SIN ES", ""], "": ["", ""] };
+const ES = { verified: ["ESPAÑOL ✓", "es"], title: ["ESPAÑOL", "es"] };
 const ST = { cached: "Listo al instante", unknown: "Sin comprobar", checking: "Comprobando…", likely_blocked: "Probablemente bloqueado", not_cached: "No está en caché", unavailable: "No disponible", blocked: "Bloqueado por el debrid", dead: "Sin semillas" };
 const OFF = ["blocked", "dead", "not_cached", "unavailable"];
 let drawerSeq = 0;
@@ -1396,39 +1396,63 @@ async function openEpisode(ep) {
   }
 }
 
+// Subtítulos: lo comprobado manda; si no trae español pero sí inglés, la app lo traduce.
+function langChip(s) {
+  if (s.es === "verified" || s.es === "title") return ES[s.es];
+  if (s.lang === "other") return ["OTRO IDIOMA", "bad"];
+  if (s.lang === "multi") return ["MULTI-SUBS", ""];
+  return PREFS.translator === "off" ? ["SUBS EN INGLÉS", ""] : ["INGLÉS → SE TRADUCE", ""];
+}
+const PARTS = [
+  ["Listos para ver", (s) => s.status === "cached"],
+  ["Por comprobar", (s) => ["unknown", "checking", "likely_blocked"].includes(s.status)],
+  ["Hay que descargarlos", (s) => s.status === "not_cached"],
+  ["No funcionan ahora", (s) => ["blocked", "dead", "unavailable"].includes(s.status)],
+];
+function torrentRow(s, a, ep, r, st) {
+  const off = OFF.includes(s.status), [lang, cls] = langChip(s), auto = s.infohash === r.auto;
+  const stTxt = (ST[s.status] || s.status) + (s.status === "cached" && s.provider === "tb" ? " · TorBox" : "");
+  const it = el(`<div class="item ${auto ? "auto" : ""} ${off ? "off" : ""}">
+    <span class="dot ${s.status}" title="${esc(stTxt)}"></span>
+    <div><div class="iname">${esc(s.name)}</div><div class="imeta">
+      ${s.status === "cached" && s.provider !== "tb" ? "" : `<span class="st ${s.status}">${esc(stTxt)}</span>`}
+      ${s.res ? `<span class="chip ${s.res >= 2160 ? "k4" : "res"}">${s.res >= 2160 ? "4K" : s.res + "p"}</span>` : ""}<span class="chip ${cls}">${lang}</span>${s.audio_es ? '<span class="chip es">AUDIO ES</span>' : ""}
+      <span>${esc(s.group)}</span>${s.source === "nekobt" ? '<span title="Encontrado en nekoBT">nekoBT</span>' : s.source === "torrentio" ? '<span title="Encontrado con Torrentio">Torrentio</span>' : ""}<span>${size(s.size)}</span><span>▲ ${s.seeders}</span>${s.pack ? "<span>Pack</span>" : ""}
+      ${auto ? '<span class="tag-auto">★ automático</span>' : ""}</div></div>
+    <button class="btn ghost small">${s.status === "not_cached" ? "Descargar" : off ? "Probar" : "Ver"}</button></div>`);
+  $("button", it).onclick = () => { closeDrawer(); play(a.id, ep, s.infohash, st === "done"); };
+  return it;
+}
 function renderTorrents(d, a, ep, r, st) {
-  const list = $(".list", d);
+  const list = $(".list", d), opened = $(".tparts details", list)?.open;
+  const streams = r.streams || [], groups = PARTS.map(([, ok]) => streams.filter(ok));
+  const [ready, left, , broken] = groups;
   list.innerHTML = "";
-  let hidden = 0, checking = 0;
-  const streams = r.streams || [];
+  if (!streams.length) {
+    list.append(el(`<div class="empty">${esc(r.error || "No encuentro este episodio. Si acaba de salir, suele tardar unas horas.")}</div>`));
+    return;
+  }
   if (r.probing) {
-    const left = streams.filter((s) => s.status === "unknown" || s.status === "checking").length;
     list.append(el(`<div class="probing"><div class="spin"></div><div><b>Comprobando cuáles funcionan en tu debrid…</b>
-      <span>Real-Debrid no lo dice de antemano: se prueban de uno en uno (quedan ${left}). La lista se actualiza sola.</span></div></div>`));
+      <span>${ready.length ? `Ya ${ready.length === 1 ? "hay 1 listo" : `hay ${ready.length} listos`}.` : "Real-Debrid no lo dice de antemano: se prueban de uno en uno."} Quedan ${left.length} y la lista se actualiza sola.</span></div></div>`));
+  } else if (!ready.length) {
+    list.append(el(`<div class="probing"><div><b>Ninguno está listo todavía</b><span>Pulsa Ver y la app los vuelve a probar, o elige tú uno.</span></div></div>`));
   }
-  for (const s of streams) {
-    const off = OFF.includes(s.status);
-    if (off && PREFS.show_unplayable === false) { hidden++; continue; }
-    if (s.status === "checking") checking++;
-    const es = ES[s.es] || ES[""];
-    const auto = s.infohash === r.auto;
-    const stTxt = (ST[s.status] || s.status) + (s.status === "cached" && s.provider === "tb" ? " · TorBox" : "");
-    const it = el(`<div class="item ${auto ? "auto" : ""} ${off ? "off" : ""}">
-      <span class="dot ${s.status}" title="${esc(stTxt)}"></span>
-      <div><div class="iname">${esc(s.name)}</div><div class="imeta">
-        <span class="st ${s.status}">${esc(stTxt)}</span>
-        ${s.res ? `<span class="chip ${s.res >= 2160 ? "k4" : "res"}">${s.res >= 2160 ? "4K" : s.res + "p"}</span>` : ""}${es[0] ? `<span class="chip ${es[1]}">${es[0]}</span>` : ""}${s.audio_es ? '<span class="chip es">AUDIO ES</span>' : ""}
-        <span>${esc(s.group)}</span>${s.source === "nekobt" ? '<span title="Encontrado en nekoBT">nekoBT</span>' : s.source === "torrentio" ? '<span title="Encontrado con Torrentio">Torrentio</span>' : ""}<span>${size(s.size)}</span><span>▲ ${s.seeders}</span>${s.pack ? "<span>Pack</span>" : ""}
-        ${auto ? '<span class="tag-auto">★ automático</span>' : ""}</div></div>
-      <button class="btn ghost small">${off ? "Probar" : "Ver"}</button></div>`);
-    $("button", it).onclick = () => { closeDrawer(); play(a.id, ep, s.infohash, st === "done"); };
-    list.append(it);
-  }
-  if (!streams.length || list.childElementCount === (r.probing ? 1 : 0)) list.append(el(`<div class="empty">${esc(r.error || "No encuentro este episodio. Si acaba de salir, suele tardar unas horas.")}</div>`));
-  $(".legend", d).innerHTML = `
-    <span><i class="dot cached"></i>Listo al instante</span><span><i class="dot unknown"></i>Sin comprobar</span>
-    <span><i class="dot not_cached"></i>No en caché</span><span><i class="dot blocked"></i>Bloqueado</span>
-    ${hidden ? `<span>${hidden} ocultos (Opciones)</span>` : ""}`;
+  const box = el('<div class="tparts"></div>');
+  PARTS.forEach(([title], i) => {
+    if (!groups[i].length || (i === 3 && PREFS.show_unplayable === false)) return;
+    const rows = groups[i].map((s) => torrentRow(s, a, ep, r, st));
+    const head = `${title} <small>${groups[i].length}</small>`;
+    if (i < 3) box.append(el(`<h3 class="tpart">${head}</h3>`), ...rows);
+    else {
+      const more = el(`<details><summary class="tpart">${head}</summary></details>`);
+      more.append(...rows);
+      more.open = opened ?? false;
+      box.append(more);
+    }
+  });
+  list.append(box);
+  $(".legend", d).textContent = broken.length && PREFS.show_unplayable === false ? `${broken.length} que no funcionan, ocultos (Opciones)` : "";
 }
 
 /* ---------- reproducir ---------- */

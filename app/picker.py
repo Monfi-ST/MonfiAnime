@@ -198,6 +198,16 @@ class Picker:
                 for tid in created:
                     await asyncio.shield(rd.delete(tid))
 
+    def _mixed(self, order: list[tuple]) -> list[tuple]:
+        """Una tanda: lo primero de tus preferencias y uno de los que más pinta tienen de ir,
+        para no gastar un minuto entero si todo lo que prefieres está bloqueado."""
+        batch = order[: PARALLEL - 1]
+        rest = order[PARALLEL - 1 :]
+        if rest:
+            est = self.r.estimates
+            batch.append(max(rest, key=lambda x: getattr(est.get(x[1].infohash), "p_cached", 0.0)))
+        return batch
+
     async def _batch(self, batch: list[tuple], seconds: float) -> Found | None:
         """Varios a la vez; gana el primero en el orden de preferencia, no el más rápido."""
         from app import main as core
@@ -260,7 +270,7 @@ class Picker:
                     ]  # fmt: skip
                     if not order or self.rechecked:
                         order = self._second_chance(order_of)
-                    batch = order[:PARALLEL]
+                    batch = self._mixed(order)
                 if not batch:
                     break
                 n = len(self.tried)

@@ -40,8 +40,8 @@ def test_anime_rate_dominates_group_reputation() -> None:
 
 
 def test_smoothing_and_min_samples_for_mark() -> None:
-    one = History(rows("x", "ToonsHub", "WEB-DL", B), "y")
-    assert one.estimate(TOONS).p_block < 0.8 and not one.estimate(TOONS).likely_blocked
+    one = History(rows("x", "Judas", None, B), "y")
+    assert one.estimate(JUDAS).p_block < 0.8 and not one.estimate(JUDAS).likely_blocked
     many = History(rows("x", "ToonsHub", "WEB-DL", *[B] * 9, C), "y")
     est = many.estimate(TOONS)
     assert est.likely_blocked and est.why == "ToonsHub WEB-DL 9/10"
@@ -112,3 +112,22 @@ def test_stream_marks_likely_blocked(monkeypatch) -> None:
     assert streams and HASHES[5] in streams[0]["url"]
     assert all(s["name"].startswith("❔") for s in streams)
     assert "Probablemente bloqueado en RD (este anime 5/5" in streams[0]["title"]
+
+
+def test_web_dl_is_likely_blocked_even_without_history() -> None:
+    new = History([], "y")
+    assert new.estimate(TOONS).likely_blocked and "WEB-DL" in new.estimate(TOONS).why
+    assert not new.estimate(JUDAS).likely_blocked
+    # Si en este anime sí pasan, deja de estar marcado.
+    ok = History(rows("y", "ToonsHub", "WEB-DL", *[C] * 6), "y")
+    assert not ok.estimate(TOONS).likely_blocked
+
+
+def test_probe_order_mixes_preference_and_chance() -> None:
+    pairs = [_item(f"[Meh] Show - 05 [1080p][Sub Español] v{i}", 50 - i) for i in range(6)]
+    pairs += [_item("[Good] Show - 05 [1080p]", 1)]
+    pairs += [_item("[Erai-raws] Show - 05 [1080p WEB-DL][Sub Español]", 900)]
+    hist = History(rows("x", "Good", None, *[C] * 6) + rows("x", "Meh", None, B, B, N, B), "y")
+    est = _est(hist, pairs)
+    got = [r.group for r, _ in main.probe_order(rank(pairs, {}, est), hist, est)]
+    assert got[:3] == ["Good", "Meh", "Meh"] and got[-1] == "Erai-raws" and len(got) == len(pairs)

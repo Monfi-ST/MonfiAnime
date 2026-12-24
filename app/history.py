@@ -4,6 +4,7 @@ Cadena de tasas suavizadas (cada nivel se encoge hacia el anterior con peso K): 
 grupo+fuente en todos los animes (grupo solo si hay pocas muestras) → este anime → este
 anime y este grupo+fuente. El anime manda: RD bloquea por título, y en un anime bloqueado
 caen todos los grupos (caso real kitsu 50040: Judas, DKB, ToonsHub, Erai-raws, VARYG).
+Antes de todo eso manda la etiqueta WEB-DL/WEBRip del nombre (`WEB_TAGS`).
 Nada se oculta ni se filtra: solo cambia el orden y la marca ❔.
 """
 
@@ -24,8 +25,12 @@ HOSTILE_RATE = 0.9  # anime "hostil": sondear primero lo menos típico
 HOSTILE_MIN = 10
 PRIOR_BLOCK = 0.5
 PRIOR_CACHED = 0.2
+# Lo que más pesa en el filtro de RD es que el nombre lleve "WEB-DL" o "WEBRip". Medido el
+# 24/12/2026 con 269 sondeos: 65 de 68 bloqueados y 2 listos; sin esa etiqueta, 82 de 201 y 54.
+WEB_TAGS = {"WEB-DL", "WEBRip"}
+WEB_BLOCK, WEB_CACHED = 0.95, 0.03
 _BAD = {ProbeStatus.BLOCKED, ProbeStatus.DEAD}
-_RAW = re.compile(r"(?<!erai-)raws?\b", re.IGNORECASE)  # AsukaRaws, Ohys-Raws; Erai-raws subtitula
+RAW = re.compile(r"(?<!erai-)raws?\b", re.IGNORECASE)  # AsukaRaws, Ohys-Raws; Erai-raws subtitula
 
 
 @dataclass
@@ -69,6 +74,7 @@ class History:
         self.anime = anime
         self.all = Counts()
         self.here = Counts()
+        self.by_web = Counts()
         self.by_gs: dict[tuple[str, str | None], Counts] = defaultdict(Counts)
         self.by_g: dict[str, Counts] = defaultdict(Counts)
         self.here_gs: dict[tuple[str, str | None], Counts] = defaultdict(Counts)
@@ -78,6 +84,8 @@ class History:
             g = g.lower() if g else None
             here = a == anime
             self.all.add(status)
+            if src in WEB_TAGS:
+                self.by_web.add(status)
             if here:
                 self.here.add(status)
                 self.here_src[src].add(status)
@@ -109,6 +117,11 @@ class History:
         p_cached = _shrink(self.all.cached, self.all.n, PRIOR_CACHED)
         why: list[str] = []
         evidence = 0
+        web = rel.source in WEB_TAGS
+        if web:  # vale también recién instalada, sin historial
+            p_block = _shrink(self.by_web.bad, self.by_web.n, WEB_BLOCK)
+            p_cached = _shrink(self.by_web.cached, self.by_web.n, WEB_CACHED)
+            evidence = MIN_SAMPLES
         if (cell := self._cell(self.by_gs, self.by_g, rel, MIN_SAMPLES)) is not None:
             c, label = cell
             p_block = _shrink(c.bad, c.n, p_block)
@@ -124,6 +137,8 @@ class History:
             c, _ = cell
             p_block = _shrink(c.bad, c.n, p_block)
             p_cached = _shrink(c.cached, c.n, p_cached)
+        if web and not why:
+            why.append(f"Real-Debrid suele bloquear los {rel.source}")
         likely = p_block > LIKELY_BLOCKED and evidence >= MIN_SAMPLES
         return Estimate(p_block, p_cached, likely, " · ".join(why))
 
@@ -133,7 +148,7 @@ class History:
         g = _group(rel)
         grp = self.here_g.get(g) if g else None
         src = self.here_src.get(rel.source)
-        raw = bool(_RAW.search(rel.group or "") or _RAW.search(rel.raw))
+        raw = bool(RAW.search(rel.group or "") or RAW.search(rel.raw))
         return (
             round(grp.rate, 1) if grp else 0.0,
             round(src.rate, 1) if src else 0.0,
