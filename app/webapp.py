@@ -63,6 +63,7 @@ def _load_token(path: Path = config.DATA_DIR / "app.token") -> str:
 TOKEN = _load_token()
 WEB = Path(__file__).parent / "web"
 STATIC = {"app.css": "text/css", "app.js": "text/javascript", "play.js": "text/javascript",
+          "splash.js": "text/javascript",
           "logo.svg": "image/svg+xml",
           "favicon.svg": "image/svg+xml", "icon-180.png": "image/png",
           "icon-512.png": "image/png", "pair.html": "text/html"}  # fmt: skip

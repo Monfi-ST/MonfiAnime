@@ -2077,13 +2077,16 @@ async function remotePanel() {
 }
 
 /* ---------- arranque ---------- */
-$("#splash").onclick = (e) => e.currentTarget.classList.add("off"); // un clic la salta
-$("#splash").onanimationend = (e) => { if (e.animationName === "sp-out") e.currentTarget.remove(); };
 (async () => {
-  try { PREFS = (await api("/api/settings")).settings || {}; } catch (e) { /* sin opciones */ }
+  // Se va pidiendo todo durante la entrada (splash.js), pero no se pinta hasta que acaba la carrera.
+  const prefs = api("/api/settings").catch(() => ({}));
+  const setup = REMOTE ? null : api("/api/setup/status").catch(() => ({ configured: true }));
+  if (!location.hash) api("/api/discover").then((d) => { if (d.sections?.length) discoverCache = d; }).catch(() => {});
+  PREFS = (await prefs).settings || {};
+  await splashReady;
   paintWait();
   if (REMOTE) { rail(); route(); return; }
-  const s = await api("/api/setup/status").catch(() => ({ configured: true }));
+  const s = await setup;
   if (s.install?.active) { rail(); watchInstall(); return; } // se quedó instalando: sigue la pantalla
   if (!s.configured && location.hash !== "#setup") { go("setup"); return; }
   rail();

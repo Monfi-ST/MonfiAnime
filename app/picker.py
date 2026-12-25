@@ -38,7 +38,8 @@ DOWNLOAD_S = 300.0
 STUCK_S = 45.0  # sin pasar del 0 % en este tiempo, no va a bajar
 MIN_SEEDERS = 3
 BUSY_S = 5.0
-RECHECK_S = 600.0  # un bloqueo más antiguo que esto se vuelve a probar si no hay otra cosa
+RECHECK_S = 60.0  # un bloqueo más antiguo que esto se vuelve a probar si no hay otra cosa
+INSIST = 6  # y si acaba de salir, se insiste una vez con los que más pinta tienen de ir
 
 RESULT = {
     Blocked: ProbeStatus.BLOCKED,
@@ -107,6 +108,7 @@ class Picker:
         self.last = ""
         self.recheck: set[str] = set()  # bloqueados a los que se da otra oportunidad
         self.rechecked = False
+        self.insisted = False
 
     def _say(self, text: str) -> None:
         self.st.text = text
@@ -133,6 +135,31 @@ class Picker:
                 self.r.statuses.pop(h, None)
             if self.recheck:
                 log.info("App: vuelvo a probar %d que estaban bloqueados", len(self.recheck))
+        if order := self._again(order_of):
+            return order
+        if self.insisted:
+            return []
+        # 25/12/2026: todo un episodio "bloqueado" y al recargar ya funcionaba.
+        self.insisted = True
+        blocked = {
+            it.infohash for _, it in self.r.ranked
+            if self.r.statuses.get(it.infohash) == ProbeStatus.BLOCKED
+        }  # fmt: skip
+        for h in blocked:
+            self.r.statuses.pop(h)
+        self.recheck, tried = blocked, self.tried
+        self.tried = tried - blocked
+        order = self._again(order_of)[:INSIST]
+        self.recheck = {x[1].infohash for x in order}
+        for h in blocked - self.recheck:
+            self.r.statuses[h] = ProbeStatus.BLOCKED
+        self.tried |= tried - self.recheck
+        self.why["blocked"] -= len(tried & self.recheck)  # se vuelven a contar
+        if order:
+            log.info("App: todo bloqueado, insisto con %d", len(order))
+        return order
+
+    def _again(self, order_of: Callable[[bool], list[tuple]]) -> list[tuple]:
         order = [x for x in order_of(True) if x[1].infohash in self.recheck - self.tried]
         order.sort(key=lambda x: (x[0].source or "").startswith("WEB"))
         return order

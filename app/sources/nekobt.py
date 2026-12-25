@@ -26,6 +26,7 @@ log = logging.getLogger("monfianime.nekobt")
 API = "https://nekobt.to/api/v1/torrents/search"
 LIMIT = 100
 MAX_PAGES = 2
+DOWN_S = 300.0  # caído: no se le vuelve a preguntar en este tiempo
 _cache = TTLCache(ttl=15 * 60)
 paused_until = 0.0
 
@@ -92,6 +93,7 @@ async def _query(client: httpx.AsyncClient, q: str, pages: int) -> list[NyaaItem
 
 
 async def search(client: httpx.AsyncClient, titles: list[str], ep: int | None) -> list[NyaaItem]:
+    global paused_until
     if not config.NEKOBT:
         return []
     results = await asyncio.gather(
@@ -100,7 +102,12 @@ async def search(client: httpx.AsyncClient, titles: list[str], ep: int | None) -
     seen: dict[str, NyaaItem] = {}
     for res in results:
         if isinstance(res, BaseException):
-            log.warning("nekoBT no responde: %s", res)
+            if time.monotonic() >= paused_until:  # un solo aviso
+                paused_until = time.monotonic() + DOWN_S
+                status = getattr(getattr(res, "response", None), "status_code", "")
+                log.warning(
+                    "nekoBT no responde (%s %s): pausa de 5 min", type(res).__name__, status
+                )
             continue
         for it in res:
             seen.setdefault(it.infohash, it)

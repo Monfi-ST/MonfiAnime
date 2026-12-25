@@ -239,14 +239,21 @@ async def test_all_blocked_get_a_second_chance(monkeypatch) -> None:
     assert s.store.get(h(12)) == ProbeStatus.CACHED
 
 
-async def test_just_blocked_are_not_asked_again(monkeypatch) -> None:
-    p, order, s = setup(monkeypatch, [T] * 2, {h(0): "ok"})
-    for i in range(2):
+async def test_just_blocked_insists_once_with_a_few(monkeypatch) -> None:
+    p, order, s = setup(monkeypatch, [T] * 20, {})
+    for i in range(20):
         s.store.set(h(i), ProbeStatus.BLOCKED)
         p.r.statuses[h(i)] = ProbeStatus.BLOCKED
     with pytest.raises(PlayError):
         await p.search(order, None)
-    assert s.rd.tries == []
+    assert len(s.rd.tries) == len(set(s.rd.tries)) == picker.INSIST
+
+
+async def test_momentary_block_is_overcome(monkeypatch) -> None:
+    """25/12/2026: los 12 salían bloqueados y al recargar ya funcionaba."""
+    p, order, s = setup(monkeypatch, [T] * 5, {h(1): ["blocked", "ok"]})
+    assert (await p.search(order, None)).it.infohash == h(1)
+    assert s.store.get(h(1)) == ProbeStatus.CACHED
 
 
 def test_downloaded_in_the_account_beats_an_old_block(monkeypatch) -> None:

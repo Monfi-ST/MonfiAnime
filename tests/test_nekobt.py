@@ -41,9 +41,18 @@ async def test_search_maps_languages(monkeypatch) -> None:
     assert it.subs == ("en", "es-es") and it.size == 5000
 
 
-async def test_search_survives_errors(monkeypatch) -> None:
+async def test_search_survives_errors_and_rests(monkeypatch) -> None:
     monkeypatch.setattr(config, "NEKOBT", True)
+    monkeypatch.setattr(nekobt, "paused_until", 0.0)
     nekobt._cache._data.clear()
-    transport = httpx.MockTransport(lambda req: httpx.Response(500))
-    async with httpx.AsyncClient(transport=transport) as c:
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(500)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
         assert await nekobt.search(c, ["Show"], 3) == []
+        n = len(calls)
+        assert await nekobt.search(c, ["Show"], 3) == []
+    assert len(calls) == n
